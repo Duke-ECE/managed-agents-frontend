@@ -29,6 +29,9 @@ export interface ToolStepView {
   tool: string
   /** One-line argument summary (command, path, or raw JSON). */
   command: string
+  /** Full arguments for the expanded step: the untruncated command/path or
+   * pretty-printed extra arguments such as written file content. */
+  argumentsDetail: string
   state: ToolStepState
   /** Result text (or a waiting/unavailable placeholder while incomplete). */
   detail: string
@@ -62,6 +65,33 @@ export function toolArguments(item: ToolEventItem | undefined): string {
   } catch {
     return raw
   }
+}
+
+/** Full argument text for the expanded step view. Shell commands and simple
+ * paths stay readable; tools with extra fields (notably write/edit content)
+ * return a complete multi-line representation instead of the one-line
+ * summary. */
+export function toolArgumentsDetail(item: ToolEventItem | undefined): string {
+  if (!item) return ''
+  const raw = (item.data as { arguments_json?: string } | null)?.arguments_json
+  if (!raw) return ''
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return raw
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return typeof parsed === 'string' ? parsed : JSON.stringify(parsed, null, 2)
+  }
+  const args = parsed as Record<string, unknown>
+  const keys = Object.keys(args)
+  if (keys.length === 0) return ''
+  if (keys.length === 1 && typeof args[keys[0]] === 'string') return args[keys[0]] as string
+  if (keys.length === 2 && typeof args.path === 'string' && typeof args.content === 'string') {
+    return `${args.path}\n\n${args.content}`
+  }
+  return JSON.stringify(args, null, 2)
 }
 
 export function appendToolEvent(
@@ -174,6 +204,7 @@ export function toolStepView(msg: ChatMessage, sandboxStarting: boolean): ToolSt
     rawTool,
     tool: rawTool === 'bash' ? 'shell' : rawTool,
     command: toolArguments(call),
+    argumentsDetail: toolArgumentsDetail(call),
     state,
     detail,
     partial: msg.partial,

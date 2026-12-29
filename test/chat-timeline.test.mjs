@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  appendToolEvent, describeTurnStatus, groupMessages, toolStepView, transcriptToMessages,
+  appendToolEvent, describeTurnStatus, groupMessages, toolArgumentsDetail, toolStepView, transcriptToMessages,
 } from '../src/lib/chat-timeline.ts'
 
 const nextId = () => {
@@ -62,6 +62,7 @@ test('tool step view describes arguments, failure, starting, and unavailable res
   }), false)
   assert.equal(failed.tool, 'shell')
   assert.equal(failed.command, 'curl https://example')
+  assert.equal(failed.argumentsDetail, 'curl https://example')
   assert.equal(failed.state, 'failed')
   assert.equal(failed.detail, 'timed out')
 
@@ -72,6 +73,24 @@ test('tool step view describes arguments, failure, starting, and unavailable res
   const unavailable = toolStepView(message({ role: 'tool', done: true, tools: [call] }), false)
   assert.equal(unavailable.state, 'unavailable')
   assert.equal(unavailable.detail, 'No saved result')
+})
+
+test('expanded arguments keep full content without the one-line summary cut', () => {
+  const write = {
+    kind: 'tool_call',
+    data: { tool: 'write', arguments_json: JSON.stringify({ path: 'hello.cpp', content: '#include <iostream>\nint main() {}' }) },
+  }
+  assert.equal(toolArgumentsDetail(write), 'hello.cpp\n\n#include <iostream>\nint main() {}')
+
+  const read = { kind: 'tool_call', data: { tool: 'read', arguments_json: '{"path":"/workspace/a.txt"}' } }
+  assert.equal(toolArgumentsDetail(read), '/workspace/a.txt')
+
+  const shell = { kind: 'tool_call', data: { tool: 'bash', arguments_json: '{"command":"echo hi \\"there\\""}' } }
+  assert.equal(toolArgumentsDetail(shell), 'echo hi "there"')
+
+  const extra = { kind: 'tool_call', data: { tool: 'bash', arguments_json: '{"command":"ls","timeout":10}' } }
+  assert.equal(toolArgumentsDetail(extra), JSON.stringify({ command: 'ls', timeout: 10 }, null, 2))
+  assert.equal(toolArgumentsDetail(undefined), '')
 })
 
 test('turn status reports streaming, tool progress, usage, and interruption', () => {
