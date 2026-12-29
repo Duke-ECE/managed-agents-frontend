@@ -44,6 +44,38 @@ const SESSIONS_PAGE_SIZE = 50
 const HISTORY_PAGE_SIZE = 50
 const LAST_AGENT_KEY = 'managed-agents-last-agent'
 const workspaceSharing = import.meta.env.VITE_WORKSPACE_SHARING === '1'
+const projectGroupingEnabled = workspaceSharing && import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1'
+const SESSION_PROJECTS_CACHE_PREFIX = 'managed-agents-chat-projects:v1:'
+
+type SessionProject = { id: string; title: string }
+
+function readCachedSessionProjects(owner: string): Record<string, SessionProject> | null {
+  try {
+    const raw = localStorage.getItem(SESSION_PROJECTS_CACHE_PREFIX + owner)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const mapping: Record<string, SessionProject> = {}
+    for (const [sessionId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+      const project = value as { id?: unknown; title?: unknown }
+      if (typeof project.id === 'string' && typeof project.title === 'string') {
+        mapping[sessionId] = { id: project.id, title: project.title }
+      }
+    }
+    return mapping
+  } catch {
+    return null
+  }
+}
+
+function writeCachedSessionProjects(owner: string, mapping: Record<string, SessionProject>) {
+  try {
+    localStorage.setItem(SESSION_PROJECTS_CACHE_PREFIX + owner, JSON.stringify(mapping))
+  } catch {
+    // Grouping cache is optional when storage is unavailable.
+  }
+}
 
 function rememberedAgentId(): string {
   try {
@@ -325,7 +357,10 @@ export default function ChatPage() {
   const [sessionsError, setSessionsError] = useState<string | null>(null)
   const [sessionsHasMore, setSessionsHasMore] = useState(false)
   const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false)
-  const [sessionProjects, setSessionProjects] = useState<Record<string, { id: string; title: string }> | null>(null)
+  const [sessionProjects, setSessionProjects] = useState<Record<string, SessionProject> | null>(null)
+  const [projectLookupState, setProjectLookupState] = useState<'disabled' | 'loading' | 'ready' | 'unavailable'>(
+    projectGroupingEnabled ? 'loading' : 'disabled',
+  )
   const [titles, setTitles] = useState<Record<string, string>>({})
   const sessionTitle = routeId
     ? (sessions?.find(session => session.id === routeId)?.title || titles[routeId] || '')
@@ -396,30 +431,62 @@ export default function ChatPage() {
   }, [])
 
   // The session list does not carry a workspace ID. The owner usage projection
-  // does, so use it to group loaded chats under their project in the sidebar.
-  // Without shared workspaces the sidebar stays flat.
+  // does, so use it to group chats under their project in the sidebar. Cache
+  // the mapping so later visits render grouped immediately while it refreshes;
+  // an unreachable endpoint falls back to the flat chat list.
   useEffect(() => {
-    if (!workspaceSharing || import.meta.env.VITE_WORKSPACE_LIFECYCLE !== '1' || sessions === null) return
+    if (!projectGroupingEnabled || !workspaceOwner) return
+    const cached = readCachedSessionProjects(workspaceOwner)
+    if (!cached) return
+    setSessionProjects((current) => current ?? cached)
+    setProjectLookupState('ready')
+  }, [projectGroupingEnabled, workspaceOwner])
+
+  useEffect(() => {
+    if (!projectGroupingEnabled || sessions === null) return
     const abort = new AbortController()
-    getSandboxUsage(abort.signal)
-      .then((usage) => {
-        if (abort.signal.aborted) return
-        const mapping: Record<string, { id: string; title: string }> = {}
-        for (const entry of usage.entries) {
-          const id = entry.workspace?.workspace_id
-          if (!id) continue
-          const title = entry.title || `Project ${id.slice(0, 8)}`
-          for (const session of entry.sessions ?? []) {
-            if (session.session_id) mapping[session.session_id] = { id, title }
+    let cancelled = false
+    setProjectLookupState((current) => (current === 'ready' ? 'ready' : 'loading'))
+    const load = async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const usage = await getSandboxUsage(abort.signal)
+          if (cancelled) return
+          const mapping: Record<string, SessionProject> = {}
+          for (const entry of usage.entries) {
+            const id = entry.workspace?.workspace_id
+            if (!id) continue
+            const title = entry.title || `Project ${id.slice(0, 8)}`
+            for (const session of entry.sessions ?? []) {
+              if (session.session_id) mapping[session.session_id] = { id, title }
+            }
+          }
+          setSessionProjects(mapping)
+          setProjectLookupState('ready')
+          return
+        } catch {
+          if (cancelled || abort.signal.aborted) return
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 600))
+            if (cancelled || abort.signal.aborted) return
           }
         }
-        setSessionProjects(mapping)
-      })
-      .catch(() => {
-        // Keep the last mapping; without one the sidebar shows the flat list.
-      })
-    return () => abort.abort()
-  }, [sessions, workspaceSharing])
+      }
+      if (!cancelled) {
+        setProjectLookupState((current) => (current === 'ready' ? 'ready' : 'unavailable'))
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      abort.abort()
+    }
+  }, [sessions])
+
+  useEffect(() => {
+    if (!projectGroupingEnabled || !workspaceOwner || !sessionProjects) return
+    writeCachedSessionProjects(workspaceOwner, sessionProjects)
+  }, [projectGroupingEnabled, workspaceOwner, sessionProjects])
 
   // Append the next page of sessions (deduped by id — a session created or
   // ended locally may already be in the list).
@@ -897,6 +964,8 @@ export default function ChatPage() {
     return groups
   }, [])
 
+  const projectsPending = projectGroupingEnabled && projectLookupState === 'loading' && sessionProjects === null
+
   const agentsLoadingChip = agents === null ? (
     <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-2.5 text-[11px] text-ink-400">
       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -977,6 +1046,7 @@ export default function ChatPage() {
           activeId={routeId}
           titles={titles}
           sessionProjects={sessionProjects}
+          projectsPending={projectsPending}
           hasMore={sessionsHasMore}
           loadingMore={sessionsLoadingMore}
           onNew={() => { newChat(); setMobileSessionsOpen(false) }}

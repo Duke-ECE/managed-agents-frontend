@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { CircleStop, Folder, MessageSquarePlus, MessageSquare, Pencil, Search, Trash2 } from 'lucide-react'
+import { ChevronRight, CircleStop, Folder, MessageSquarePlus, MessageSquare, Pencil, Search, Trash2 } from 'lucide-react'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
@@ -22,6 +21,7 @@ export default function ChatSidebar({
   activeId,
   titles,
   sessionProjects,
+  projectsPending,
   hasMore,
   loadingMore,
   onNew,
@@ -40,6 +40,8 @@ export default function ChatSidebar({
   titles: Record<string, string>
   /** session id → project grouping metadata; null keeps the flat list */
   sessionProjects: Record<string, { id: string; title: string }> | null
+  /** true while the project mapping is still loading and no cached copy exists */
+  projectsPending: boolean
   /** older sessions exist server-side beyond the loaded pages */
   hasMore: boolean
   loadingMore: boolean
@@ -58,6 +60,7 @@ export default function ChatSidebar({
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [purgeTarget, setPurgeTarget] = useState<SessionRecord | null>(null)
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
 
   const sorted = [...(sessions ?? [])].sort((a, b) => {
     if ((a.status === 'active') !== (b.status === 'active')) return a.status === 'active' ? -1 : 1
@@ -83,6 +86,15 @@ export default function ChatSidebar({
     const title = renameDraft.trim()
     setRenamingId(null)
     if (title) onRename(sid, title) // empty = no-op
+  }
+
+  const toggleProject = (id: string) => {
+    setExpandedProjects((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
   }
 
   const projectGroups: Array<{ id: string; title: string; sessions: SessionRecord[]; latest: number }> = []
@@ -203,7 +215,7 @@ export default function ChatSidebar({
       </div>
 
       <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
-        {sessions === null && !error && (
+        {(sessions === null || projectsPending) && !error && (
           <div className="space-y-2 px-1 pt-1">
             {Array.from({ length: 5 }).map((_, i) => (
               <div key={i} className="animate-pulse rounded-lg bg-ink-800" style={{ height: 44 }} />
@@ -215,38 +227,55 @@ export default function ChatSidebar({
           <p className="px-2 pt-2 text-[12px] leading-relaxed text-bad">Failed to load sessions: {error}</p>
         )}
 
-        {sessions !== null && !error && visible.length === 0 && !q && (
+        {sessions !== null && !projectsPending && !error && visible.length === 0 && !q && (
           <div className="flex flex-col items-center px-4 pt-10 text-center">
             <MessageSquare className="mb-2 h-4 w-4 text-ink-500" />
             <p className="text-[12px] leading-relaxed text-ink-500">No chats yet — send a message to start one.</p>
           </div>
         )}
 
-        {sessions !== null && !error && visible.length === 0 && q && (
+        {sessions !== null && !projectsPending && !error && visible.length === 0 && q && (
           <p className="px-2 pt-4 text-center text-[12px] text-ink-500">No chats match “{query.trim()}”.</p>
         )}
 
-        {sessions !== null && !error && visible.length > 0 && (
+        {sessions !== null && !projectsPending && !error && visible.length > 0 && (
           sessionProjects ? (
             <>
               {projectGroups.length > 0 && (
                 <section aria-label="Projects">
                   <div className="px-3 pb-1 pt-3 text-[11px] font-medium text-ink-500">Projects</div>
-                  {projectGroups.map((group) => (
-                    <div key={group.id} className="mb-1">
-                      <Link
-                        to={`/workspaces?project=${encodeURIComponent(group.id)}`}
-                        title={`Open project ${group.title}`}
-                        className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium text-ink-300 transition-colors hover:bg-ink-500/[0.07] hover:text-ink-100"
-                      >
-                        <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate">{group.title}</span>
-                      </Link>
-                      <div className="space-y-0.5 pl-4">
-                        {group.sessions.map(renderSession)}
+                  {projectGroups.map((group) => {
+                    const expanded = q !== '' || expandedProjects.has(group.id)
+                    return (
+                      <div key={group.id} className="mb-1">
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          title={expanded ? `Collapse ${group.title}` : `Expand ${group.title}`}
+                          onClick={() => toggleProject(group.id)}
+                          className="flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-[12px] font-medium text-ink-300 transition-colors hover:bg-ink-500/[0.07] hover:text-ink-100"
+                        >
+                          <ChevronRight
+                            className={cn(
+                              'h-3.5 w-3.5 shrink-0 text-ink-500 transition-transform',
+                              expanded && 'rotate-90',
+                            )}
+                            aria-hidden="true"
+                          />
+                          <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate">{group.title}</span>
+                          <span className="shrink-0 text-[10px] font-normal text-ink-600">
+                            {group.sessions.length}
+                          </span>
+                        </button>
+                        {expanded && (
+                          <div className="space-y-0.5 pb-1 pl-7">
+                            {group.sessions.map(renderSession)}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </section>
               )}
               {ungrouped.length > 0 && (
@@ -261,7 +290,7 @@ export default function ChatSidebar({
           )
         )}
 
-        {hasMore && !error && (
+        {hasMore && !error && !projectsPending && (
           <button
             type="button"
             disabled={loadingMore}
