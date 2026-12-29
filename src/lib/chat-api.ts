@@ -99,6 +99,7 @@ export interface WorkspaceOperation {
 }
 
 export type SandboxPolicy = {
+  max_allocated_instances?: string
   idle_pause_enabled: boolean
   idle_timeout_seconds: string
   sleep_retention_seconds: string

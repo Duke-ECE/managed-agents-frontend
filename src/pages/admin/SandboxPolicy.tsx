@@ -3,6 +3,7 @@ import { ApiError, getSandboxPolicy, updateSandboxPolicy, type SandboxPolicy, ty
 import { Card } from '../../components/Primitives'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
+import { NativeSelect } from '../../components/ui/native-select'
 
 const fields = [
   ['idle_timeout_seconds', 'Idle time before sleep (seconds)'],
@@ -18,6 +19,8 @@ export function SandboxPolicyEditor() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [reload, setReload] = useState(0)
+  const capacityBound = bounds.find(bound => bound.field === 'max_allocated_instances')
+  const capacity = draft?.max_allocated_instances ?? '0'
 
   useEffect(() => {
     const controller = new AbortController()
@@ -46,6 +49,7 @@ export function SandboxPolicyEditor() {
         sleep_retention_seconds: draft.sleep_retention_seconds,
         provider_lease_seconds: draft.provider_lease_seconds,
         archive_timeout_seconds: draft.archive_timeout_seconds,
+        ...(capacityBound && { max_allocated_instances: capacity }),
       }
       const next = await updateSandboxPolicy(current.revision, policy)
       setCurrent(next)
@@ -54,7 +58,7 @@ export function SandboxPolicyEditor() {
     } catch (err) {
       setMessage(err instanceof ApiError && err.status === 409
         ? 'Another change was saved. Reload the current policy before editing.'
-        : 'Save failed. Check that the lease covers the archive time and scheduling margin.')
+        : 'Save failed. Check the instance limit and lifecycle settings.')
     } finally {
       setBusy(false)
     }
@@ -63,9 +67,27 @@ export function SandboxPolicyEditor() {
   return (
     <Card className="mb-5 p-4">
       <h2 className="mb-1 text-base font-semibold text-ink-100">Sandbox policy</h2>
-      <p className="mb-3 text-sm text-ink-300">Changes apply to newly created instances.</p>
+      <p className="mb-3 text-sm text-ink-300">Lifecycle settings apply to newly created instances.</p>
       {current && draft && (
         <form onSubmit={(event) => { void save(event) }} className="space-y-3">
+          {capacityBound && (
+            <fieldset className="space-y-2">
+              <legend className="mb-1 text-sm font-medium">Deployment instance limit</legend>
+              <div className="flex flex-wrap gap-2">
+                <NativeSelect aria-label="Deployment instance limit" value={capacity === '0' ? 'unlimited' : 'limited'}
+                  disabled={busy} onChange={event => setDraft({ ...draft, max_allocated_instances: event.target.value === 'unlimited' ? '0' : '1' })}>
+                  <option value="unlimited">Unlimited</option>
+                  <option value="limited">Set a limit</option>
+                </NativeSelect>
+                {capacity !== '0' && (
+                  <Input aria-label="Maximum allocated instances" className="w-36" type="number" required step="1"
+                    min="1" max={capacityBound.maximum} value={capacity} disabled={busy}
+                    onChange={event => setDraft({ ...draft, max_allocated_instances: event.target.value })} />
+                )}
+              </div>
+              <p className="text-xs text-ink-300">Counts creating, running, and sleeping instances. Changes apply to the next allocation.</p>
+            </fieldset>
+          )}
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={draft.idle_pause_enabled} disabled={busy} onChange={(event) => setDraft({ ...draft, idle_pause_enabled: event.target.checked })} />
             Sleep when idle
