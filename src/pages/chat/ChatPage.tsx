@@ -18,6 +18,7 @@ import {
   createSession,
   deleteSession,
   fetchMe,
+  getSandboxUsage,
   getTranscript,
   getWorkspace,
   isPlatform,
@@ -324,6 +325,7 @@ export default function ChatPage() {
   const [sessionsError, setSessionsError] = useState<string | null>(null)
   const [sessionsHasMore, setSessionsHasMore] = useState(false)
   const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false)
+  const [sessionProjects, setSessionProjects] = useState<Record<string, { id: string; title: string }> | null>(null)
   const [titles, setTitles] = useState<Record<string, string>>({})
   const sessionTitle = routeId
     ? (sessions?.find(session => session.id === routeId)?.title || titles[routeId] || '')
@@ -392,6 +394,32 @@ export default function ChatPage() {
       .catch((err) => { if (!cancelled) setSessionsError(err instanceof Error ? err.message : String(err)) })
     return () => { cancelled = true }
   }, [])
+
+  // The session list does not carry a workspace ID. The owner usage projection
+  // does, so use it to group loaded chats under their project in the sidebar.
+  // Without shared workspaces the sidebar stays flat.
+  useEffect(() => {
+    if (!workspaceSharing || import.meta.env.VITE_WORKSPACE_LIFECYCLE !== '1' || sessions === null) return
+    const abort = new AbortController()
+    getSandboxUsage(abort.signal)
+      .then((usage) => {
+        if (abort.signal.aborted) return
+        const mapping: Record<string, { id: string; title: string }> = {}
+        for (const entry of usage.entries) {
+          const id = entry.workspace?.workspace_id
+          if (!id) continue
+          const title = entry.title || `Project ${id.slice(0, 8)}`
+          for (const session of entry.sessions ?? []) {
+            if (session.session_id) mapping[session.session_id] = { id, title }
+          }
+        }
+        setSessionProjects(mapping)
+      })
+      .catch(() => {
+        // Keep the last mapping; without one the sidebar shows the flat list.
+      })
+    return () => abort.abort()
+  }, [sessions, workspaceSharing])
 
   // Append the next page of sessions (deduped by id — a session created or
   // ended locally may already be in the list).
@@ -948,6 +976,7 @@ export default function ChatPage() {
           error={sessionsError}
           activeId={routeId}
           titles={titles}
+          sessionProjects={sessionProjects}
           hasMore={sessionsHasMore}
           loadingMore={sessionsLoadingMore}
           onNew={() => { newChat(); setMobileSessionsOpen(false) }}

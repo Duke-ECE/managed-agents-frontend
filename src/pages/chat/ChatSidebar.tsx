@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { CircleStop, MessageSquarePlus, MessageSquare, Pencil, Search, Trash2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { CircleStop, Folder, MessageSquarePlus, MessageSquare, Pencil, Search, Trash2 } from 'lucide-react'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
@@ -9,15 +10,18 @@ import type { SessionRecord } from '../../lib/chat-api'
 /**
  * ChatGPT-style session rail inside the chat page. Sessions come from the
  * real backend (GET /api/sessions, paginated): active ones first, then
- * ended, newest activity first within each group. A search box filters the
- * loaded sessions client-side; "Load more" appends the next page. Hover
- * actions: rename (inline), end, delete (purge, confirmed).
+ * ended, newest activity first within each group. When the owner mapping is
+ * available, chats bound to a project are grouped under Projects; the rest
+ * stay in Recents. A search box filters the loaded sessions client-side;
+ * "Load more" appends the next page. Hover actions: rename (inline), end,
+ * delete (purge, confirmed).
  */
 export default function ChatSidebar({
   sessions,
   error,
   activeId,
   titles,
+  sessionProjects,
   hasMore,
   loadingMore,
   onNew,
@@ -34,6 +38,8 @@ export default function ChatSidebar({
   activeId: string | null
   /** session id → short label derived from its first user message */
   titles: Record<string, string>
+  /** session id → project grouping metadata; null keeps the flat list */
+  sessionProjects: Record<string, { id: string; title: string }> | null
   /** older sessions exist server-side beyond the loaded pages */
   hasMore: boolean
   loadingMore: boolean
@@ -77,6 +83,100 @@ export default function ChatSidebar({
     const title = renameDraft.trim()
     setRenamingId(null)
     if (title) onRename(sid, title) // empty = no-op
+  }
+
+  const projectGroups: Array<{ id: string; title: string; sessions: SessionRecord[]; latest: number }> = []
+  const byProject = new Map<string, { id: string; title: string; sessions: SessionRecord[]; latest: number }>()
+  if (sessionProjects) {
+    for (const session of visible) {
+      const project = sessionProjects[session.id]
+      if (!project) continue
+      let group = byProject.get(project.id)
+      if (!group) {
+        group = { ...project, sessions: [], latest: 0 }
+        byProject.set(project.id, group)
+        projectGroups.push(group)
+      }
+      group.sessions.push(session)
+      const timestamp = new Date(session.last_active || session.created_at).getTime()
+      if (timestamp > group.latest) group.latest = timestamp
+    }
+    projectGroups.sort((a, b) => b.latest - a.latest)
+  }
+  const ungrouped = sessionProjects ? visible.filter((session) => !sessionProjects[session.id]) : visible
+
+  const renderSession = (s: SessionRecord) => {
+    const active = s.id === activeId
+    const renaming = renamingId === s.id
+    return (
+      <div
+        key={s.id}
+        onMouseEnter={() => onPrefetchSession?.(s.id)}
+        className={cn(
+          'group relative flex items-center rounded-lg transition-colors',
+          active ? 'bg-ink-500/[0.10]' : 'hover:bg-ink-500/[0.07]',
+        )}
+      >
+        {renaming ? (
+          <Input
+            type="text"
+            autoFocus
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitRename(s.id)
+              else if (e.key === 'Escape') setRenamingId(null)
+            }}
+            onBlur={() => commitRename(s.id)}
+            className="mx-2 my-1.5 h-7 min-w-0 flex-1 border-accent px-2 text-[12px]"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => onSelect(s.id)}
+            className="min-w-0 flex-1 px-3 py-2 text-left"
+          >
+            <div className={cn('truncate text-[13px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
+              {s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`}
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-500">
+              {s.status !== 'active' && <span className="rounded border border-ink-700 px-1 text-[9px] uppercase">ended</span>}
+              <span>{timeAgo(s.last_active || s.created_at)}</span>
+            </div>
+          </button>
+        )}
+        {!renaming && (
+          <div className="mr-2 flex shrink-0 items-center gap-0.5 opacity-0 transition-all group-hover:opacity-100">
+            <button
+              type="button"
+              title="Rename this chat"
+              onClick={() => startRename(s)}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            {s.status === 'active' && (
+              <button
+                type="button"
+                title="End this chat"
+                onClick={() => onEnd(s.id)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-warn"
+              >
+                <CircleStop className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              title="Delete this chat permanently"
+              onClick={() => setPurgeTarget(s)}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-bad"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -126,79 +226,40 @@ export default function ChatSidebar({
           <p className="px-2 pt-4 text-center text-[12px] text-ink-500">No chats match “{query.trim()}”.</p>
         )}
 
-        {visible.map((s) => {
-          const active = s.id === activeId
-          const renaming = renamingId === s.id
-          return (
-            <div
-              key={s.id}
-              onMouseEnter={() => onPrefetchSession?.(s.id)}
-              className={cn(
-                'group relative flex items-center rounded-lg transition-colors',
-                active ? 'bg-ink-500/[0.10]' : 'hover:bg-ink-500/[0.07]',
+        {sessions !== null && !error && visible.length > 0 && (
+          sessionProjects ? (
+            <>
+              {projectGroups.length > 0 && (
+                <section aria-label="Projects">
+                  <div className="px-3 pb-1 pt-3 text-[11px] font-medium text-ink-500">Projects</div>
+                  {projectGroups.map((group) => (
+                    <div key={group.id} className="mb-1">
+                      <Link
+                        to={`/workspaces?project=${encodeURIComponent(group.id)}`}
+                        title={`Open project ${group.title}`}
+                        className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium text-ink-300 transition-colors hover:bg-ink-500/[0.07] hover:text-ink-100"
+                      >
+                        <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate">{group.title}</span>
+                      </Link>
+                      <div className="space-y-0.5 pl-4">
+                        {group.sessions.map(renderSession)}
+                      </div>
+                    </div>
+                  ))}
+                </section>
               )}
-            >
-              {renaming ? (
-                <Input
-                  type="text"
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitRename(s.id)
-                    else if (e.key === 'Escape') setRenamingId(null)
-                  }}
-                  onBlur={() => commitRename(s.id)}
-                  className="mx-2 my-1.5 h-7 min-w-0 flex-1 border-accent px-2 text-[12px]"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onSelect(s.id)}
-                  className="min-w-0 flex-1 px-3 py-2 text-left"
-                >
-                  <div className={cn('truncate text-[13px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
-                    {s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`}
-                  </div>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-500">
-                    {s.status !== 'active' && <span className="rounded border border-ink-700 px-1 text-[9px] uppercase">ended</span>}
-                    <span>{timeAgo(s.last_active || s.created_at)}</span>
-                  </div>
-                </button>
+              {ungrouped.length > 0 && (
+                <section aria-label="Recent chats">
+                  <div className="px-3 pb-1 pt-3 text-[11px] font-medium text-ink-500">Recents</div>
+                  <div className="space-y-0.5">{ungrouped.map(renderSession)}</div>
+                </section>
               )}
-              {!renaming && (
-                <div className="mr-2 flex shrink-0 items-center gap-0.5 opacity-0 transition-all group-hover:opacity-100">
-                  <button
-                    type="button"
-                    title="Rename this chat"
-                    onClick={() => startRename(s)}
-                    className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  {s.status === 'active' && (
-                    <button
-                      type="button"
-                      title="End this chat"
-                      onClick={() => onEnd(s.id)}
-                      className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-warn"
-                    >
-                      <CircleStop className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    title="Delete this chat permanently"
-                    onClick={() => setPurgeTarget(s)}
-                    className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-bad"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-            </div>
+            </>
+          ) : (
+            visible.map(renderSession)
           )
-        })}
+        )}
 
         {hasMore && !error && (
           <button
