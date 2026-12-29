@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
-  AlertTriangle, Bot, ChevronDown, CircleCheck, CircleX, Loader2, MessageSquare,
+  AlertTriangle, Bot, Boxes, ChevronDown, CircleCheck, CircleX, Loader2, MessageSquare,
   PanelLeftOpen, SendHorizontal, Square, SquareTerminal,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
@@ -167,7 +167,46 @@ function toolArguments(item: ToolEventItem | undefined): string {
   }
 }
 
-function ToolActivity({ msg }: { msg: ChatMessage }) {
+function SandboxBootDots() {
+  return (
+    <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+      {[0, 1, 2].map((index) => (
+        <span
+          key={index}
+          className="h-1 w-1 rounded-full bg-info animate-sandbox-boot"
+          style={{ animationDelay: `${index * 0.15}s` }}
+        />
+      ))}
+    </span>
+  )
+}
+
+function SandboxStarting({ compact = false, announce = false }: { compact?: boolean; announce?: boolean }) {
+  if (compact) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info-line bg-info-soft px-1.5 py-0.5 text-[10px] font-medium text-info">
+        Starting sandbox
+        <SandboxBootDots />
+      </span>
+    )
+  }
+  return (
+    <span
+      role={announce ? 'status' : undefined}
+      className="inline-flex items-center gap-2"
+    >
+      <span className="flex h-7 w-7 items-center justify-center rounded-md border border-info-line bg-info-soft">
+        <Boxes className="h-4 w-4 text-info animate-sandbox-float" aria-hidden="true" />
+      </span>
+      <span className="flex items-center gap-1 text-[13px] text-info">
+        Starting sandbox
+        <SandboxBootDots />
+      </span>
+    </span>
+  )
+}
+
+function ToolActivity({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStarting: boolean }) {
   const call = msg.tools.find((item) => item.kind === 'tool_call')
   const result = msg.tools.find((item) => item.kind === 'tool_result')
   const payload = result?.data as ToolResultPayload | undefined
@@ -175,20 +214,24 @@ function ToolActivity({ msg }: { msg: ChatMessage }) {
   const name = tool === 'bash' ? 'shell' : tool
   const command = toolArguments(call)
   const failed = payload?.ok === false
+  const startingSandbox = sandboxStarting && !msg.done && !result && Boolean(call)
   const detail = result
     ? String(failed ? payload?.error ?? 'Tool failed' : payload?.output ?? '')
-    : msg.done ? 'No saved result' : 'Running…'
+    : msg.done ? 'No saved result' : startingSandbox ? 'Starting sandbox…' : 'Running…'
   return (
     <details className="group max-w-[720px] text-[12px]">
       <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-md px-2 py-1 text-ink-400 hover:bg-ink-850 marker:hidden">
         <SquareTerminal className="h-4 w-4 shrink-0 text-ink-500" aria-hidden="true" />
         <span className="shrink-0 font-medium text-ink-300">{name}</span>
         <span className="shrink-0 text-ink-600">›</span>
+        {startingSandbox && <SandboxStarting compact />}
         <span className="min-w-0 flex-1 truncate font-mono" title={command}>{command || (call ? '(no arguments)' : 'result')}</span>
         {msg.partial ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" aria-label="Partial result" /> : result ? failed
           ? <CircleX className="h-4 w-4 shrink-0 text-bad" aria-label="Failed" />
           : <CircleCheck className="h-4 w-4 shrink-0 text-good" aria-label="Succeeded" />
-          : <Loader2 className={cn('h-4 w-4 shrink-0 text-ink-400', !msg.done && 'animate-spin')} aria-label={msg.done ? 'Result unavailable' : 'Running'} />}
+          : startingSandbox
+            ? <Boxes className="h-4 w-4 shrink-0 text-info animate-sandbox-float" aria-label="Starting sandbox" />
+            : <Loader2 className={cn('h-4 w-4 shrink-0 text-ink-400', !msg.done && 'animate-spin')} aria-label={msg.done ? 'Result unavailable' : 'Running'} />}
         <ChevronDown className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
       </summary>
       <div className="mt-1 rounded-lg border border-ink-700 bg-ink-850/60 px-3 py-2">
@@ -200,8 +243,8 @@ function ToolActivity({ msg }: { msg: ChatMessage }) {
   )
 }
 
-function MessageBubble({ msg }: { msg: ChatMessage }) {
-  if (msg.role === 'tool') return <ToolActivity msg={msg} />
+function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStarting: boolean }) {
+  if (msg.role === 'tool') return <ToolActivity msg={msg} sandboxStarting={sandboxStarting} />
   if (msg.role === 'system') {
     // System-prompt record: a centered muted notice, not a chat bubble. Long
     // prompts truncate to one line; the full text is in the tooltip.
@@ -234,9 +277,13 @@ function MessageBubble({ msg }: { msg: ChatMessage }) {
       <div className="text-ink-100">
         {msg.text && <Markdown text={msg.text} />}
         {!msg.text && !msg.done && !msg.error && (
-          <p className="flex items-center gap-2 text-[13px] text-ink-500">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> thinking…
-          </p>
+          sandboxStarting ? (
+            <SandboxStarting announce />
+          ) : (
+            <p className="flex items-center gap-2 text-[13px] text-ink-500">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> thinking…
+            </p>
+          )
         )}
         {msg.error && (
           <div className="mt-1 flex items-start gap-1.5 rounded-lg border border-bad-line bg-bad-soft px-2.5 py-1.5 text-[12px] text-bad">
@@ -296,6 +343,7 @@ export default function ChatPage() {
   const [hasMoreHistory, setHasMoreHistory] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [streaming, setStreaming] = useState(false)
+  const [sandboxStarting, setSandboxStarting] = useState(false)
   const [sessionEnded, setSessionEnded] = useState(false)
   const [sessionMissing, setSessionMissing] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -436,6 +484,7 @@ export default function ChatPage() {
     if (routeId && createdIdRef.current === routeId) return
     abortRef.current?.abort()
     setStreaming(false)
+    setSandboxStarting(false)
     setSessionEnded(false)
     setSessionMissing(false)
     setHistoryError(null)
@@ -529,6 +578,7 @@ export default function ChatPage() {
     }
     abortRef.current?.abort()
     setStreaming(false)
+    setSandboxStarting(false)
     setMessages([])
     setSessionEnded(false)
     setSessionMissing(false)
@@ -639,6 +689,10 @@ export default function ChatPage() {
       if (!text || streaming || historyLoading || sessionEnded || sessionMissing || historyError) return
       // Every session runs an agent template — a fresh chat can't start without one.
       if (!routeId && !selectedAgentId) return
+      setSandboxStarting(false)
+      // The first tool use in a session is what creates (or wakes) its
+      // sandbox; show the boot state for that call instead of a bare spinner.
+      let awaitingSandboxStart = !messagesRef.current.some((message) => message.role === 'tool')
 
       const userMsg: ChatMessage = {
         id: nextMsgId.current++, role: 'user', text,
@@ -698,13 +752,20 @@ export default function ChatPage() {
                 break
               }
               case 'tool_call':
-              case 'tool_result':
+              case 'tool_result': {
+                if (event === 'tool_call' && awaitingSandboxStart) {
+                  awaitingSandboxStart = false
+                  setSandboxStarting(true)
+                }
+                if (event === 'tool_result') setSandboxStarting(false)
                 setMessages((msgs) => appendToolEvent(
                   msgs, { kind: event as ToolEventItem['kind'], data }, () => nextMsgId.current++,
                   undefined, assistantMsg.id,
                 ))
                 break
+              }
               case 'error': {
+                setSandboxStarting(false)
                 const message =
                   typeof data === 'string'
                     ? data
@@ -722,6 +783,7 @@ export default function ChatPage() {
               }
               case 'done':
                 completed = true
+                setSandboxStarting(false)
                 patch((m) => ({ ...m, done: true, usage: (data as DonePayload) ?? null }))
                 settleTools(true)
                 break
@@ -772,6 +834,7 @@ export default function ChatPage() {
         }
       } finally {
         setStreaming(false)
+        setSandboxStarting(false)
         abortRef.current = null
       }
     },
@@ -991,7 +1054,7 @@ export default function ChatPage() {
             )}
             {messageGroups.map((group) => (
               <div key={group[0].id} className={group[0].role === 'tool' ? 'space-y-1' : undefined}>
-                {group.map((msg) => <MessageBubble key={msg.id} msg={msg} />)}
+                {group.map((msg) => <MessageBubble key={msg.id} msg={msg} sandboxStarting={sandboxStarting} />)}
               </div>
             ))}
             <div ref={bottomRef} />
