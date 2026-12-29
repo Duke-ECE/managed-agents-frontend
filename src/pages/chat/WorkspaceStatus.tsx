@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ApiError, getWorkspace, getWorkspaceOperation, requestWorkspaceAction, type WorkspaceView } from '../../lib/chat-api'
-import { workspaceActions, workspaceLabel, type WorkspaceAction } from '../../lib/workspace-status'
+import { workspaceActions, workspaceLabel, workspaceRuntimeLabel, type WorkspaceAction } from '../../lib/workspace-status'
 
-const actionLabel: Record<WorkspaceAction, string> = { pause: 'Pause', resume: 'Resume', release: 'Save and release' }
+const actionLabel: Record<WorkspaceAction, string> = { pause: 'Sleep', resume: 'Wake', release: 'Save files and stop' }
 
 export function WorkspaceStatus({ sessionId, onNewChat }: {
   sessionId: string
@@ -32,17 +32,17 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
             setError('')
             if (operation?.state === 'WORKSPACE_OPERATION_STATE_SUCCEEDED') {
               setOperationId('')
-              setOperationMessage('Sandbox operation complete.')
+              setOperationMessage('Workspace updated.')
             } else if (operation?.state === 'WORKSPACE_OPERATION_STATE_FAILED') {
               setOperationId('')
-              setOperationMessage('Sandbox operation failed. Check the current state before retrying.')
+              setOperationMessage('Workspace update failed. Check the status before retrying.')
             }
           }
         } catch (err) {
           if (abort.signal.aborted) return
           setError(err instanceof ApiError && err.status === 501
-            ? 'Sandbox lifecycle is disabled for this deployment.'
-            : 'Unable to load sandbox status.')
+            ? 'Workspace controls are unavailable in this deployment.'
+            : 'Unable to load workspace status.')
           if (err instanceof ApiError && [401, 403, 404, 501].includes(err.status)) return
           nextDelay = 15000
         }
@@ -63,9 +63,9 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
     try {
       const operation = await requestWorkspaceAction(sessionId, action, status.generation)
       setOperationId(operation.operation_id)
-      setOperationMessage('Sandbox operation requested.')
+      setOperationMessage('Updating workspace…')
     } catch {
-      setOperationMessage('Unable to request the sandbox operation. Refresh its status and try again.')
+      setOperationMessage('Unable to update workspace. Refresh its status and try again.')
     } finally {
       setSubmitting(false)
     }
@@ -79,17 +79,17 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
         className="w-full px-4 py-2 text-left font-medium hover:bg-ink-800"
         onClick={() => setOpen(!open)}
       >
-        Sandbox
+        Workspace
       </button>
       {open && (
         <div className="px-4 pb-3">
           {error ? <p role="status">{error}</p> : status ? (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-              <dt>Compute</dt><dd>{workspaceLabel(status.phase)}</dd>
-              <dt>Workspace files</dt><dd>{workspaceLabel(status.save_state)}</dd>
+              <dt>Runtime</dt><dd>{workspaceRuntimeLabel(status.phase)}</dd>
+              <dt>Files</dt><dd>{workspaceLabel(status.save_state)}</dd>
               {status.last_saved_at && <><dt>Last saved</dt><dd>{new Date(status.last_saved_at).toLocaleString()}</dd></>}
             </dl>
-          ) : <p role="status">Loading sandbox status…</p>}
+          ) : <p role="status">Loading workspace status…</p>}
           {status && !error && (
             <div className="mt-3 flex flex-wrap gap-2">
               {onNewChat && status.workspace_id && (

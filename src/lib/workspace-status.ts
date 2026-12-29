@@ -23,6 +23,15 @@ export function workspaceLabel(status?: string): string {
   return status ? labels[status] ?? 'Unavailable' : 'Unavailable'
 }
 
+export function workspaceRuntimeLabel(phase?: string): string {
+  switch (phase) {
+    case 'WORKSPACE_PHASE_ABSENT': return 'Not started'
+    case 'WORKSPACE_PHASE_READY': return 'Running'
+    case 'WORKSPACE_PHASE_RELEASED': return 'Stopped'
+    default: return workspaceLabel(phase)
+  }
+}
+
 export type WorkspaceAction = 'pause' | 'resume' | 'release'
 
 export function workspaceActions(phase?: string): WorkspaceAction[] {

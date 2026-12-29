@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState, type CSSProperties, type Pointer
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   MessagesSquare, MessageSquare, House, Sun, Moon, Monitor, Loader2,
-  PanelLeftOpen, PanelLeftClose, LogOut, ShieldCheck, Bot, KeyRound, BookOpen, ExternalLink, Box,
+  PanelLeftOpen, PanelLeftClose, LogOut, ShieldCheck, Bot, KeyRound, BookOpen, ExternalLink, Box, Folder,
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '../utils/format'
@@ -26,7 +26,7 @@ const navItems: NavItem[] = [
   { to: '/chat', label: 'Chat', icon: MessageSquare },
   { to: '/sessions', label: 'Sessions', icon: MessagesSquare },
   { to: '/agents', label: 'Agents', icon: Bot },
-  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/sandboxes', label: 'Sandbox', icon: Box }] : []),
+  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/workspaces', label: 'Workspaces', icon: Folder }] : []),
   { to: '/keys', label: 'API Keys', icon: KeyRound },
 ]
 
@@ -34,6 +34,7 @@ const breadcrumbMap: Record<string, string> = {
   console: 'Overview',
   chat: 'Chat',
   sessions: 'Sessions',
+  workspaces: 'Workspaces',
   admin: 'LLM Access',
   sandboxes: 'Sandbox',
   agents: 'Agents',
@@ -41,6 +42,7 @@ const breadcrumbMap: Record<string, string> = {
 }
 
 const adminNavItems: NavItem[] = [
+  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/sandboxes', label: 'Sandbox', icon: Box }] : []),
   { to: '/admin', label: 'LLM Access', icon: ShieldCheck },
 ]
 
