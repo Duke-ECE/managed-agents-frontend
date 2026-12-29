@@ -25,6 +25,7 @@ const navItems: NavItem[] = [
   { to: '/console', label: 'Overview', icon: House },
   { to: '/chat', label: 'Chat', icon: MessageSquare },
   ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/workspaces', label: 'Projects', icon: Folder }] : []),
+  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/sandboxes', label: 'Sandbox', icon: Box }] : []),
   { to: '/sessions', label: 'Sessions', icon: MessagesSquare },
   { to: '/agents', label: 'Agents', icon: Bot },
   { to: '/keys', label: 'API Keys', icon: KeyRound },
@@ -42,7 +43,6 @@ const breadcrumbMap: Record<string, string> = {
 }
 
 const adminNavItems: NavItem[] = [
-  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/sandboxes', label: 'Sandbox', icon: Box }] : []),
   { to: '/admin', label: 'LLM Access', icon: ShieldCheck },
 ]
 
@@ -374,7 +374,7 @@ export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme
                     </div>
                   }
                 >
-                  <Outlet context={isAdmin} />
+                  <Outlet />
                 </Suspense>
               </div>
             </main>

@@ -68,22 +68,6 @@ export interface SandboxInventoryEntry {
   sessions?: { session_id: string; title?: string; admission_closed?: boolean; ended_at?: string }[]
 }
 
-export async function getSandboxInventory(signal: AbortSignal): Promise<SandboxInventoryEntry[]> {
-  const headers = await authHeaders()
-  const entries: SandboxInventoryEntry[] = []
-  let cursor = ''
-  do {
-    const query = new URLSearchParams({ page_token: cursor })
-    const response = await apiFetch(`${API_BASE}/api/admin/sandboxes?${query}`, { headers, signal })
-    await throwIfNotOk(response)
-    const page = await response.json() as { entries?: SandboxInventoryEntry[]; next_page_token?: string }
-    entries.push(...(page.entries ?? []))
-    if (page.next_page_token && page.next_page_token <= cursor) throw new Error('Invalid inventory page')
-    cursor = page.next_page_token ?? ''
-  } while (cursor)
-  return entries
-}
-
 export interface OwnedWorkspace { workspace_id: string; title: string }
 
 export async function listOwnedWorkspaces(pageToken: string, signal: AbortSignal): Promise<{ workspaces: OwnedWorkspace[]; next_page_token?: string }> {
@@ -103,21 +87,19 @@ export type SandboxPolicy = {
   idle_pause_enabled: boolean
   idle_timeout_seconds: string
   sleep_retention_seconds: string
-  provider_lease_seconds: string
-  archive_timeout_seconds: string
 }
 
 export interface SandboxPolicyRevision { revision: string; policy: SandboxPolicy }
 export interface SandboxPolicyBounds { field: string; minimum: string; maximum: string }
 
 export async function getSandboxPolicy(signal?: AbortSignal): Promise<{ current: SandboxPolicyRevision; bounds: SandboxPolicyBounds[] }> {
-  const res = await apiFetch(`${API_BASE}/api/admin/workspace-policy`, { headers: await authHeaders(), signal })
+  const res = await apiFetch(`${API_BASE}/api/sandboxes/policy`, { headers: await authHeaders(), signal })
   await throwIfNotOk(res)
   return res.json()
 }
 
 export async function updateSandboxPolicy(expected: string, policy: SandboxPolicy): Promise<SandboxPolicyRevision> {
-  const res = await apiFetch(`${API_BASE}/api/admin/workspace-policy`, {
+  const res = await apiFetch(`${API_BASE}/api/sandboxes/policy`, {
     method: 'PUT',
     headers: { ...await authHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ request_id: crypto.randomUUID(), expected_revision: expected, policy }),

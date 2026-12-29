@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowDown, Bot, ChevronRight, Folder, FolderOpen, MessageSquare, Plus, RefreshCw, Search } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Card, PageHeader, Skeleton } from '../../components/Primitives'
 import StatusBadge from '../../components/StatusBadge'
 import { NativeSelect } from '../../components/ui/native-select'
@@ -16,15 +16,21 @@ const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const workspaceSharing = import.meta.env.VITE_WORKSPACE_SHARING === '1'
 
 export default function WorkspacesPage() {
+  const [searchParams] = useSearchParams()
   const [request, setRequest] = useState({ offset: 0 })
   const [sessions, setSessions] = useState<MySandboxSession[]>([])
   const [catalog, setCatalog] = useState<OwnedWorkspace[]>([])
   const [agentNames, setAgentNames] = useState<Record<string, string>>({})
-  const [selectedKey, setSelectedKey] = useState<string>()
+  const [selectedKey, setSelectedKey] = useState<string | undefined>(() => searchParams.get('project') ?? undefined)
   const [query, setQuery] = useState('')
   const [nextOffset, setNextOffset] = useState<number>()
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    const project = searchParams.get('project')
+    if (project) setSelectedKey(project)
+  }, [searchParams])
 
   useEffect(() => {
     const abort = new AbortController()

@@ -29,13 +29,24 @@ export function WorkspaceRow({ entry, ownerTitle }: { entry: SandboxInventoryEnt
     <li className="rounded-lg border border-ink-700 lg:rounded-none lg:border-0 lg:border-b lg:last:border-b-0">
       <details className="group text-sm">
         <summary className={`relative grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-2 rounded-lg px-3 py-3 text-left hover:bg-ink-800 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent lg:rounded-none lg:px-4 [&::-webkit-details-marker]:hidden ${inventoryColumns}`}>
-          <span className="sr-only">{ownerTitle ? 'Workspace details and chats' : 'Lifecycle and sessions'}</span>
+          <span className="sr-only">{ownerTitle ? 'Project details and chats' : 'Lifecycle and sessions'}</span>
           <span className="min-w-0">
-            <span title={ownerTitle || entry.instance_id} className="block truncate font-medium text-ink-100">
-              {ownerTitle || entry.instance_id || 'No current instance'}
-            </span>
+            {ownerTitle && workspace.workspace_id ? (
+              <Link
+                to={`/workspaces?project=${encodeURIComponent(workspace.workspace_id)}`}
+                title={ownerTitle}
+                onClick={(event) => event.stopPropagation()}
+                className="block truncate font-medium text-ink-100 hover:text-accent hover:underline"
+              >
+                {ownerTitle}
+              </Link>
+            ) : (
+              <span title={ownerTitle || entry.instance_id} className="block truncate font-medium text-ink-100">
+                {ownerTitle || entry.instance_id || 'No current instance'}
+              </span>
+            )}
             {workspace.workspace_id && (
-              <span className="block truncate font-mono text-xs text-ink-300">Workspace {workspace.workspace_id.slice(0, 8)}</span>
+              <span className="block truncate font-mono text-xs text-ink-300">{ownerTitle ? 'Project' : 'Workspace'} {workspace.workspace_id.slice(0, 8)}</span>
             )}
           </span>
           <span className="min-w-0 pr-5 lg:pr-0">
@@ -65,11 +76,11 @@ export function WorkspaceRow({ entry, ownerTitle }: { entry: SandboxInventoryEnt
         <div className="grid gap-4 border-t border-ink-700 bg-ink-850 p-3 lg:grid-cols-2 lg:p-4">
           <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] gap-x-3 gap-y-1">
             {entry.instance_id && <><dt>Instance ID</dt><dd className="break-all font-mono">{entry.instance_id}</dd></>}
-            {workspace.workspace_id && <><dt>Workspace ID</dt><dd className="break-all font-mono">{workspace.workspace_id}</dd></>}
-            {!ownerTitle && workspace.generation && <><dt>Generation</dt><dd>{workspace.generation}</dd></>}
-            {!ownerTitle && workspace.policy_revision && <><dt>Policy revision</dt><dd>{workspace.policy_revision}</dd></>}
+            {workspace.workspace_id && <><dt>{ownerTitle ? 'Project ID' : 'Workspace ID'}</dt><dd className="break-all font-mono">{workspace.workspace_id}</dd></>}
+            {workspace.generation && <><dt>Generation</dt><dd>{workspace.generation}</dd></>}
+            {workspace.policy_revision && <><dt>Policy revision</dt><dd>{workspace.policy_revision}</dd></>}
             <dt>Active tasks</dt><dd>{workspace.active_tasks ?? '0'}</dd>
-            {!ownerTitle && workspace.operation_id && <><dt>Pending operation</dt><dd className="break-all font-mono">{workspace.operation_id}</dd></>}
+            {workspace.operation_id && <><dt>Pending operation</dt><dd className="break-all font-mono">{workspace.operation_id}</dd></>}
             {times.map(([label, value]) => value && (
               <div key={label} className="contents">
                 <dt>{label}</dt><dd><time dateTime={value}>{formatTime(value)}</time></dd>
@@ -98,7 +109,7 @@ export function WorkspaceRow({ entry, ownerTitle }: { entry: SandboxInventoryEnt
                 state={{ workspace: { id: workspace.workspace_id, label: ownerTitle } }}
                 className="mt-3 inline-block font-medium text-accent underline"
               >
-                New chat in this workspace
+                New chat in this project
               </Link>
             )}
           </div>
