@@ -4,16 +4,21 @@ import {
 } from 'react'
 import { Link, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import {
-  AlertTriangle, Bot, Boxes, ChevronDown, CircleCheck, CircleX, Loader2,
-  PanelLeftOpen, SendHorizontal, Square, SquareTerminal,
+  AlertTriangle, Bot, Boxes, Loader2, PanelLeftOpen, SendHorizontal, Square,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { NativeSelect } from '../../components/ui/native-select'
 import { cn } from '../../utils/format'
 import ChatSidebar from './ChatSidebar'
 import Markdown from './Markdown'
+import SessionContext from './SessionContext'
+import ToolSteps from './ToolSteps'
 import { WorkspaceStatus } from './WorkspaceStatus'
 import { WorkspacePicker } from './WorkspacePicker'
+import {
+  describeTurnStatus, groupMessages, transcriptToMessages, appendToolEvent, turnText,
+  type ChatMessage, type ToolEventItem,
+} from '../../lib/chat-timeline'
 import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-choices'
 import {
   readCachedSessionProjects, writeCachedSessionProjects, type SessionProject,
@@ -34,7 +39,6 @@ import {
   renameWorkspace,
   renameSession,
   streamSessionMessage,
-  turnUsage,
   PLATFORM_AGENT_ID,
   type AgentTemplate,
   type DonePayload,
@@ -42,8 +46,6 @@ import {
   type MeInfo,
   type SessionRecord,
   type TextDeltaPayload,
-  type ToolCallPayload,
-  type ToolResultPayload,
   type TranscriptMessage,
 } from '../../lib/chat-api'
 
@@ -87,113 +89,11 @@ function rememberAgentId(id: string) {
   }
 }
 
-interface ToolEventItem {
-  kind: 'tool_call' | 'tool_result'
-  data: unknown
-}
-
-interface ChatMessage {
-  id: number
-  /** durable transcript seq; undefined for live, not-yet-saved turns */
-  seq?: number
-  role: 'user' | 'assistant' | 'tool'
-  text: string
-  tools: ToolEventItem[]
-  done: boolean
-  error: string | null
-  usage: DonePayload | null
-  /** the stream broke (error/abort) mid-turn — this text was never written
-   * to the durable transcript */
-  partial: boolean
-}
-
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-/** Extract the display text from a turn's JSON-encoded content_json. */
-function turnText(contentJson: string): string {
-  try {
-    const parsed = JSON.parse(contentJson) as { content?: unknown }
-    if (parsed && typeof parsed.content === 'string') return parsed.content
-  } catch {
-    // fall through — show the raw payload
-  }
-  return contentJson
-}
-
-function toolName(item: ToolEventItem): string | undefined {
-  const data = item.data as { tool?: unknown } | null
-  return typeof data?.tool === 'string' ? data.tool : undefined
-}
-
-function appendToolEvent(messages: ChatMessage[], item: ToolEventItem, nextId: () => number, seq?: number, beforeId?: number): ChatMessage[] {
-  const insertAt = beforeId == null ? messages.length : messages.findIndex((msg) => msg.id === beforeId)
-  const index = insertAt < 0 ? messages.length : insertAt
-  const last = messages[index - 1]
-  if (item.kind === 'tool_result' && last?.role === 'tool' && last.tools.length === 1 &&
-      last.tools[0].kind === 'tool_call' && toolName(last.tools[0]) === toolName(item)) {
-    return [...messages.slice(0, index - 1), { ...last, tools: [...last.tools, item], done: true }, ...messages.slice(index)]
-  }
-  return [...messages.slice(0, index), {
-    id: nextId(), seq, role: 'tool', text: '', tools: [item],
-    done: item.kind === 'tool_result', error: null, usage: null, partial: false,
-  }, ...messages.slice(index)]
-}
-
-/** Runtime storage writes assistant text before its tool events. Render the
- * completed answer after those events, within each user turn. */
-function transcriptToMessages(turns: TranscriptMessage[], nextId: () => number): ChatMessage[] {
-  let msgs: ChatMessage[] = []
-  let pendingAssistant: ChatMessage[] = []
-  const flushAssistant = () => {
-    msgs.push(...pendingAssistant)
-    pendingAssistant = []
-  }
-  for (const turn of turns) {
-    if (turn.role === 'tool_call' || turn.role === 'tool_result') {
-      let data: unknown = turn.content_json
-      try { data = JSON.parse(turn.content_json) } catch { /* keep the raw string */ }
-      msgs = appendToolEvent(msgs, { kind: turn.role, data }, nextId, turn.seq)
-      continue
-    }
-    // System prompts and config turns are session metadata (the persisted
-    // prompt and the redacted LLM triple), not chat content — skip both.
-    if (turn.role === 'system' || turn.role === 'config') continue
-    if (turn.role !== 'user' && turn.role !== 'assistant') continue
-    if (turn.role === 'user') flushAssistant()
-    const message: ChatMessage = {
-      id: nextId(),
-      seq: turn.seq,
-      role: turn.role,
-      text: turnText(turn.content_json),
-      tools: [],
-      done: true,
-      error: null,
-      usage: turn.role === 'assistant' ? turnUsage(turn.content_json) : null,
-      partial: false,
-    }
-    if (turn.role === 'assistant') pendingAssistant.push(message)
-    else msgs.push(message)
-  }
-  flushAssistant()
-  return msgs
-}
-
 /* ------------------------------ Conversation entries ------------------------------ */
-
-function toolArguments(item: ToolEventItem | undefined): string {
-  if (!item) return ''
-  const raw = (item.data as ToolCallPayload | null)?.arguments_json
-  if (!raw) return ''
-  try {
-    const args = JSON.parse(raw) as Record<string, unknown>
-    const value = args.command ?? args.path
-    return typeof value === 'string' ? value : raw
-  } catch {
-    return raw
-  }
-}
 
 function SandboxBootDots() {
   return (
@@ -209,15 +109,7 @@ function SandboxBootDots() {
   )
 }
 
-function SandboxStarting({ compact = false, announce = false }: { compact?: boolean; announce?: boolean }) {
-  if (compact) {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info-line bg-info-soft px-1.5 py-0.5 text-[10px] font-medium text-info">
-        Starting sandbox
-        <SandboxBootDots />
-      </span>
-    )
-  }
+function SandboxStarting({ announce = false }: { announce?: boolean }) {
   return (
     <span
       role={announce ? 'status' : undefined}
@@ -234,46 +126,7 @@ function SandboxStarting({ compact = false, announce = false }: { compact?: bool
   )
 }
 
-function ToolActivity({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStarting: boolean }) {
-  const call = msg.tools.find((item) => item.kind === 'tool_call')
-  const result = msg.tools.find((item) => item.kind === 'tool_result')
-  const payload = result?.data as ToolResultPayload | undefined
-  const tool = toolName(call ?? result!) ?? 'tool'
-  const name = tool === 'bash' ? 'shell' : tool
-  const command = toolArguments(call)
-  const failed = payload?.ok === false
-  const startingSandbox = sandboxStarting && !msg.done && !result && Boolean(call)
-  const detail = result
-    ? String(failed ? payload?.error ?? 'Tool failed' : payload?.output ?? '')
-    : msg.done ? 'No saved result' : startingSandbox ? 'Starting sandbox…' : 'Running…'
-  return (
-    <details className="group max-w-[800px] text-[12px]">
-      <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-md px-2 py-1 text-ink-400 hover:bg-ink-850 marker:hidden">
-        <SquareTerminal className="h-4 w-4 shrink-0 text-ink-500" aria-hidden="true" />
-        <span className="shrink-0 font-medium text-ink-300">{name}</span>
-        <span className="shrink-0 text-ink-600">›</span>
-        {startingSandbox && <SandboxStarting compact />}
-        <span className="min-w-0 flex-1 truncate font-mono" title={command}>{command || (call ? '(no arguments)' : 'result')}</span>
-        {msg.partial ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" aria-label="Partial result" /> : result ? failed
-          ? <CircleX className="h-4 w-4 shrink-0 text-bad" aria-label="Failed" />
-          : <CircleCheck className="h-4 w-4 shrink-0 text-good" aria-label="Succeeded" />
-          : startingSandbox
-            ? <Boxes className="h-4 w-4 shrink-0 text-info animate-sandbox-float" aria-label="Starting sandbox" />
-            : <Loader2 className={cn('h-4 w-4 shrink-0 text-ink-400', !msg.done && 'animate-spin')} aria-label={msg.done ? 'Result unavailable' : 'Running'} />}
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
-      </summary>
-      <div className="mt-1 rounded-lg border border-ink-700 bg-ink-850/60 px-3 py-2">
-        {command && <pre className="mb-2 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-ink-300">{command}</pre>}
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-ink-200">{detail || '(no output)'}</pre>
-        {msg.partial && <p className="mt-2 text-[11px] text-warn">partial — not saved</p>}
-      </div>
-    </details>
-  )
-}
-
 function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStarting: boolean }) {
-  if (msg.role === 'tool') return <ToolActivity msg={msg} sandboxStarting={sandboxStarting} />
-
   if (msg.role === 'user') {
     return (
       <div className="flex justify-end">
@@ -284,7 +137,7 @@ function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStar
     )
   }
 
-  if (!msg.text && msg.done && !msg.error && !msg.partial && !msg.usage) return null
+  if (!msg.text && msg.done && !msg.error) return null
 
   return (
     <div className="max-w-[800px] py-1">
@@ -304,14 +157,6 @@ function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStar
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{msg.error}</span>
           </div>
-        )}
-        {msg.done && msg.usage && (msg.usage.input_tokens != null || msg.usage.output_tokens != null) && (
-          <div className="mt-2 font-mono text-[10px] text-ink-500">
-            tokens: ↑ {msg.usage.input_tokens ?? '—'} · ↓ {msg.usage.output_tokens ?? '—'}
-          </div>
-        )}
-        {msg.done && msg.partial && (
-          <div className="mt-2 font-mono text-[10px] text-warn">partial — not saved</div>
         )}
       </div>
     </div>
@@ -990,16 +835,14 @@ export default function ChatPage() {
           ? 'Message… (Enter to send, Shift+Enter for newline)'
           : 'Choose an agent to start chatting'
 
-  // Keep consecutive tool calls together while preserving the normal space
-  // around user messages and the final assistant reply.
-  const messageGroups = messages.reduce<ChatMessage[][]>((groups, msg) => {
-    const previous = groups.at(-1)
-    if (msg.role === 'tool' && previous?.[0]?.role === 'tool') previous.push(msg)
-    else groups.push([msg])
-    return groups
-  }, [])
+  // Consecutive tool calls render as one execution-step group.
+  const messageGroups = groupMessages(messages)
 
   const projectsPending = projectGroupingEnabled && projectLookupState === 'loading' && sessionProjects === null
+  const turnStatus = describeTurnStatus(messages, streaming, sandboxStarting)
+  const statusTone = turnStatus?.tone === 'warn'
+    ? 'text-warn'
+    : turnStatus?.tone === 'info' ? 'text-info' : 'text-ink-500'
 
   const agentsLoadingChip = agents === null ? (
     <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-2.5 text-[11px] text-ink-400">
@@ -1104,7 +947,28 @@ export default function ChatPage() {
     <WorkspaceStatus key={routeId} sessionId={routeId} onNewChat={workspaceSharing ? newChatInWorkspace : undefined} />
   ) : null
 
-  const composerContext: ReactNode = agentControl || projectControl ? <>{agentControl}{projectControl}</> : undefined
+  const sessionRecord = routeId ? sessions?.find(session => session.id === routeId) : undefined
+  const sessionAgent = sessionAgentId ? agents?.find(agent => agent.id === sessionAgentId) : undefined
+  const sessionProject = routeId ? sessionProjects?.[routeId] : undefined
+  const projectsState: 'loading' | 'unavailable' | 'ready' = sessionProject
+    ? 'ready'
+    : projectsPending ? 'loading' : sessionProjects === null ? 'unavailable' : 'ready'
+  const contextControl = routeId ? (
+    <SessionContext
+      sessionId={routeId}
+      session={sessionRecord}
+      title={sessionTitle}
+      sessionLoading={sessions === null}
+      agent={sessionAgent}
+      agentLoading={agents === null}
+      project={sessionProject}
+      projectsState={projectsState}
+    />
+  ) : null
+
+  const composerContext: ReactNode = agentControl || projectControl || contextControl
+    ? <>{agentControl}{projectControl}{contextControl}</>
+    : undefined
 
   return (
     <div className="relative flex h-full">
@@ -1254,10 +1118,10 @@ export default function ChatPage() {
                 </p>
               </div>
             )}
-            {messageGroups.map((group) => (
-              <div key={group[0].id} className={group[0].role === 'tool' ? 'space-y-1' : undefined}>
-                {group.map((msg) => <MessageBubble key={msg.id} msg={msg} sandboxStarting={sandboxStarting} />)}
-              </div>
+            {messageGroups.map((group) => group[0].role === 'tool' ? (
+              <ToolSteps key={group[0].id} messages={group} sandboxStarting={sandboxStarting} />
+            ) : (
+              group.map((msg) => <MessageBubble key={msg.id} msg={msg} sandboxStarting={sandboxStarting} />)
             ))}
             <div ref={bottomRef} />
           </div>
@@ -1275,6 +1139,24 @@ export default function ChatPage() {
                 </Link>
               </span>
             </p>
+          )}
+
+          {turnStatus && (
+            <div
+              role={turnStatus.tone === 'neutral' ? undefined : 'status'}
+              className={cn('mb-2 flex items-center gap-2 px-1 text-[11px]', statusTone)}
+            >
+              {turnStatus.tone === 'warn' ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              ) : turnStatus.tone === 'info' ? (
+                sandboxStarting ? (
+                  <Boxes className="h-3.5 w-3.5 shrink-0 animate-sandbox-float" aria-hidden="true" />
+                ) : (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                )
+              ) : null}
+              <span>{turnStatus.text}</span>
+            </div>
           )}
 
           {/* Composer */}
