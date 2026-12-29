@@ -24,9 +24,9 @@ interface NavItem {
 const navItems: NavItem[] = [
   { to: '/console', label: 'Overview', icon: House },
   { to: '/chat', label: 'Chat', icon: MessageSquare },
+  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/workspaces', label: 'Projects', icon: Folder }] : []),
   { to: '/sessions', label: 'Sessions', icon: MessagesSquare },
   { to: '/agents', label: 'Agents', icon: Bot },
-  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/workspaces', label: 'Workspaces', icon: Folder }] : []),
   { to: '/keys', label: 'API Keys', icon: KeyRound },
 ]
 
@@ -34,7 +34,7 @@ const breadcrumbMap: Record<string, string> = {
   console: 'Overview',
   chat: 'Chat',
   sessions: 'Sessions',
-  workspaces: 'Workspaces',
+  workspaces: 'Projects',
   admin: 'LLM Access',
   sandboxes: 'Sandbox',
   agents: 'Agents',

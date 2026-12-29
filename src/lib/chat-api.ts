@@ -426,9 +426,10 @@ export interface AgentInput {
   tools: string[]
 }
 
-export async function listAgents(): Promise<AgentTemplate[]> {
+export async function listAgents(signal?: AbortSignal): Promise<AgentTemplate[]> {
   const res = await apiFetch(`${API_BASE}/api/agents`, {
     headers: await authHeaders(),
+    signal,
   })
   await throwIfNotOk(res)
   const data = (await res.json()) as { agents?: AgentTemplate[] }

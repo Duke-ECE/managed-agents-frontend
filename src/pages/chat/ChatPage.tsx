@@ -276,7 +276,8 @@ export default function ChatPage() {
   // a fresh chat can't send until one is picked (see the default-pick below).
   const [selectedAgentId, setSelectedAgentId] = useState('')
   const [draftWorkspace, setDraftWorkspace] = useState<{ key: string; choice: WorkspaceChoice | null }>()
-  const selectedWorkspace = draftWorkspace?.key === location.key
+  const newProjectDraft = !routeId && workspaceSharing && location.state?.newProject === true
+  const selectedWorkspace = newProjectDraft ? null : draftWorkspace?.key === location.key
     ? draftWorkspace.choice
     : (location.state?.workspace as WorkspaceChoice | undefined) ?? null
   const workspaceOwner = me?.user_id ?? ''
@@ -536,7 +537,7 @@ export default function ChatPage() {
 
   function newChatInWorkspace(id: string) {
     rememberWorkspace(workspaceOwner, id, sessionTitle)
-    navigate('/chat', { state: { workspace: { id, label: sessionTitle || `Workspace ${id.slice(0, 8)}` } } })
+    navigate('/chat', { state: { workspace: { id, label: sessionTitle || `Project ${id.slice(0, 8)}` } } })
   }
 
   const endChat = useCallback(
@@ -832,8 +833,8 @@ export default function ChatPage() {
 
       <div className="mx-auto flex w-full min-w-0 max-w-[860px] flex-1 flex-col">
         <PageHeader
-          title="Chat"
-          description="Start a conversation with one of your agents."
+          title={newProjectDraft ? 'New project' : routeId ? 'Chat' : 'New chat'}
+          description={newProjectDraft ? 'Choose an agent and send your first message to create the project.' : undefined}
           actions={
             <>
               <button
@@ -850,7 +851,7 @@ export default function ChatPage() {
                 <NativeSelect
                   value={selectedAgentId}
                   onChange={(e) => setSelectedAgentId(e.target.value)}
-                  title="Agent template for the new chat"
+                  aria-label="Agent for the new chat"
                   className="h-8 max-w-full rounded-lg border border-ink-700 bg-ink-850 px-2 text-[12px] text-ink-100 transition-colors focus:border-accent focus:outline-none"
                 >
                   <option value="" disabled>Select an agent…</option>
@@ -884,7 +885,7 @@ export default function ChatPage() {
                   </span>
                 </p>
               )}
-              {activeAgentName && (
+              {routeId && activeAgentName && (
                 <span className="flex items-center gap-1.5 rounded-full border border-vio-line bg-vio-soft px-2.5 py-1 text-[11px] font-medium text-vio">
                   <Bot className="h-3 w-3" />
                   {activeAgentName}
@@ -893,7 +894,7 @@ export default function ChatPage() {
             </>
           }
         />
-        {!routeId && workspaceSharing && (
+        {!routeId && workspaceSharing && !newProjectDraft && (
           <div className="mb-3">
             <WorkspacePicker
               key={`${location.key}:${workspaceOwner}`}
@@ -901,6 +902,7 @@ export default function ChatPage() {
               value={selectedWorkspace}
               onChange={choice => setDraftWorkspace({ key: location.key, choice })}
             />
+            {!selectedWorkspace && <p className="mt-2 text-xs text-ink-300">Sending your first message creates a project.</p>}
           </div>
         )}
         {endError && <p role="alert" className="mb-3 text-sm text-warn">{endError}</p>}

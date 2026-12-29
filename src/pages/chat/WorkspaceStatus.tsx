@@ -32,17 +32,17 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
             setError('')
             if (operation?.state === 'WORKSPACE_OPERATION_STATE_SUCCEEDED') {
               setOperationId('')
-              setOperationMessage('Workspace updated.')
+              setOperationMessage('Project updated.')
             } else if (operation?.state === 'WORKSPACE_OPERATION_STATE_FAILED') {
               setOperationId('')
-              setOperationMessage('Workspace update failed. Check the status before retrying.')
+              setOperationMessage('Project update failed. Check the status before retrying.')
             }
           }
         } catch (err) {
           if (abort.signal.aborted) return
           setError(err instanceof ApiError && err.status === 501
-            ? 'Workspace controls are unavailable in this deployment.'
-            : 'Unable to load workspace status.')
+            ? 'Project controls are unavailable in this deployment.'
+            : 'Unable to load project status.')
           if (err instanceof ApiError && [401, 403, 404, 501].includes(err.status)) return
           nextDelay = 15000
         }
@@ -63,9 +63,9 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
     try {
       const operation = await requestWorkspaceAction(sessionId, action, status.generation)
       setOperationId(operation.operation_id)
-      setOperationMessage('Updating workspace…')
+      setOperationMessage('Updating project…')
     } catch {
-      setOperationMessage('Unable to update workspace. Refresh its status and try again.')
+      setOperationMessage('Unable to update project. Refresh its status and try again.')
     } finally {
       setSubmitting(false)
     }
@@ -79,7 +79,7 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
         className="w-full px-4 py-2 text-left font-medium hover:bg-ink-800"
         onClick={() => setOpen(!open)}
       >
-        Workspace
+        Project
       </button>
       {open && (
         <div className="px-4 pb-3">
@@ -89,7 +89,7 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
               <dt>Files</dt><dd>{workspaceLabel(status.save_state)}</dd>
               {status.last_saved_at && <><dt>Last saved</dt><dd>{new Date(status.last_saved_at).toLocaleString()}</dd></>}
             </dl>
-          ) : <p role="status">Loading workspace status…</p>}
+          ) : <p role="status">Loading project status…</p>}
           {status && !error && (
             <div className="mt-3 flex flex-wrap gap-2">
               {onNewChat && status.workspace_id && (
@@ -98,7 +98,7 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
                   className="rounded-lg border border-ink-700 px-3 py-1.5 font-medium hover:bg-ink-800"
                   onClick={() => status.workspace_id && onNewChat(status.workspace_id)}
                 >
-                  New chat in this workspace
+                  New chat in this project
                 </button>
               )}
               {workspaceActions(status.phase).map(action => (
@@ -116,8 +116,8 @@ export function WorkspaceStatus({ sessionId, onNewChat }: {
           )}
           {status?.workspace_id && !error && (
             <details className="mt-2 text-xs text-ink-400">
-              <summary className="cursor-pointer">Workspace details</summary>
-              <p className="mt-1 break-all font-mono">Workspace ID: {status.workspace_id}</p>
+              <summary className="cursor-pointer">Project details</summary>
+              <p className="mt-1 break-all font-mono">Project ID · {status.workspace_id}</p>
             </details>
           )}
           {operationMessage && <p role="status" className="mt-2">{operationMessage}</p>}
