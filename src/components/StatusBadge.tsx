@@ -16,6 +16,7 @@ const toneStyles: Record<Tone, { dot: string; badge: string }> = {
 const statusToneMap: Record<string, Tone> = {
   // sandbox
   running: 'green', creating: 'cyan', stopped: 'gray', error: 'red',
+  sleeping: 'blue', changing: 'cyan', uncertain: 'amber',
   // agent
   online: 'green', busy: 'amber', offline: 'gray',
   // session

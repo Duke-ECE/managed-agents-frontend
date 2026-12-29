@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   AlertTriangle, Bot, ChevronDown, CircleCheck, CircleX, Loader2, MessageSquare,
   PanelLeftOpen, SendHorizontal, Square, SquareTerminal,
@@ -10,6 +10,9 @@ import { PageHeader } from '../../components/Primitives'
 import { cn } from '../../utils/format'
 import ChatSidebar from './ChatSidebar'
 import Markdown from './Markdown'
+import { WorkspaceStatus } from './WorkspaceStatus'
+import { WorkspacePicker } from './WorkspacePicker'
+import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-choices'
 import { SwrCache, TRANSCRIPT_STORAGE_PREFIX } from './transcript-cache'
 import {
   ApiError,
@@ -17,6 +20,7 @@ import {
   deleteSession,
   fetchMe,
   getTranscript,
+  getWorkspace,
   isPlatform,
   listAgents,
   listSessions,
@@ -38,6 +42,7 @@ import {
 
 const SESSIONS_PAGE_SIZE = 50
 const HISTORY_PAGE_SIZE = 50
+const workspaceSharing = import.meta.env.VITE_WORKSPACE_SHARING === '1'
 
 interface ToolEventItem {
   kind: 'tool_call' | 'tool_result'
@@ -258,6 +263,7 @@ export default function ChatPage() {
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false)
   const { id: routeId = null } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const location = useLocation()
 
   // /api/me capability flags. null = unknown (fetch failed or in flight) —
   // degrade gracefully and let the backend be the gate.
@@ -269,12 +275,21 @@ export default function ChatPage() {
   // '' = nothing selected yet — every chat session runs an agent template, so
   // a fresh chat can't send until one is picked (see the default-pick below).
   const [selectedAgentId, setSelectedAgentId] = useState('')
+  const [draftWorkspace, setDraftWorkspace] = useState<{ key: string; choice: WorkspaceChoice | null }>()
+  const selectedWorkspace = draftWorkspace?.key === location.key
+    ? draftWorkspace.choice
+    : (location.state?.workspace as WorkspaceChoice | undefined) ?? null
+  const workspaceOwner = me?.user_id ?? ''
+  const [endError, setEndError] = useState('')
+  const currentRoute = useRef(routeId)
+  useEffect(() => { currentRoute.current = routeId }, [routeId])
 
   const [sessions, setSessions] = useState<SessionRecord[] | null>(null)
   const [sessionsError, setSessionsError] = useState<string | null>(null)
   const [sessionsHasMore, setSessionsHasMore] = useState(false)
   const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false)
   const [titles, setTitles] = useState<Record<string, string>>({})
+  const sessionTitle = routeId ? titles[routeId] || sessions?.find(session => session.id === routeId)?.title || '' : ''
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [hasMoreHistory, setHasMoreHistory] = useState(false)
@@ -505,6 +520,7 @@ export default function ChatPage() {
   }, [])
 
   const newChat = useCallback(() => {
+    setDraftWorkspace({ key: location.key, choice: null })
     if (routeId !== null) {
       // The route change clears state via the transcript effect.
       navigate('/chat')
@@ -516,24 +532,36 @@ export default function ChatPage() {
     setSessionEnded(false)
     setSessionMissing(false)
     setHistoryError(null)
-  }, [navigate, routeId])
+  }, [location.key, navigate, routeId])
+
+  function newChatInWorkspace(id: string) {
+    rememberWorkspace(workspaceOwner, id, sessionTitle)
+    navigate('/chat', { state: { workspace: { id, label: sessionTitle || `Workspace ${id.slice(0, 8)}` } } })
+  }
 
   const endChat = useCallback(
-    (sid: string) => {
-      deleteSession(sid).catch(() => {}) // best effort
+    async (sid: string) => {
+      setEndError('')
+      try {
+        await deleteSession(sid)
+      } catch {
+        setEndError('Unable to end this chat. Please try again.')
+        return
+      }
+      const open = sid === currentRoute.current
       cacheRef.current.delete(sid)
       delete historyHasMoreRef.current[sid]
       // Ending the open session navigates away — don't re-cache it on leave.
-      if (sid === routeId) sessionGoneRef.current = true
+      if (open) sessionGoneRef.current = true
       setSessions((list) => list?.filter((s) => s.id !== sid) ?? list)
       setTitles((t) => {
         const next = { ...t }
         delete next[sid]
         return next
       })
-      if (sid === routeId) navigate('/chat')
+      if (open) navigate('/chat')
     },
-    [navigate, routeId],
+    [navigate],
   )
 
   // Sidebar hover prefetch: warm the transcript cache so selecting a session
@@ -635,7 +663,7 @@ export default function ChatPage() {
           // First message of a fresh chat: create the session, then adopt its
           // id in the URL so refresh restores the conversation. The selected
           // agent template governs the session's LLM/prompt/tools.
-          const newId = await createSession({ agentId: selectedAgentId })
+          const newId = await createSession({ agentId: selectedAgentId, workspaceId: workspaceSharing ? selectedWorkspace?.id : undefined })
           sid = newId
           createdIdRef.current = newId
           const now = new Date().toISOString()
@@ -707,6 +735,14 @@ export default function ChatPage() {
           m.done ? m : { ...m, done: true, partial: m.text.length > 0 || m.tools.length > 0 },
         )
         if (!completed) settleTools(false)
+        if (completed && workspaceSharing && workspaceOwner) {
+          const title = routeId ? sessionTitle : text.slice(0, 40)
+          void getWorkspace(sid, AbortSignal.timeout(5000)).then(workspace => {
+            if (workspace.workspace_id) rememberWorkspace(workspaceOwner, workspace.workspace_id, title)
+          }).catch(() => {
+            // Recording browser-local recency is optional.
+          })
+        }
       } catch (err) {
         if (isAbortError(err)) {
           // Stop button (or navigation): keep the partial text, flag it.
@@ -738,7 +774,7 @@ export default function ChatPage() {
         abortRef.current = null
       }
     },
-    [routeId, selectedAgentId, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate],
+    [routeId, selectedAgentId, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle],
   )
 
   // A fresh chat can send once an agent template is selected; an open session
@@ -857,6 +893,21 @@ export default function ChatPage() {
             </>
           }
         />
+        {!routeId && workspaceSharing && (
+          <div className="mb-3">
+            <WorkspacePicker
+              key={`${location.key}:${workspaceOwner}`}
+              owner={workspaceOwner}
+              value={selectedWorkspace}
+              onChange={choice => setDraftWorkspace({ key: location.key, choice })}
+            />
+          </div>
+        )}
+        {endError && <p role="alert" className="mb-3 text-sm text-warn">{endError}</p>}
+
+        {import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' && routeId && (
+          <WorkspaceStatus key={routeId} sessionId={routeId} onNewChat={workspaceSharing ? newChatInWorkspace : undefined} />
+        )}
 
         {sessionEnded && (
           <div className="mb-4 flex items-center gap-3 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-[13px] text-warn animate-fade-in">

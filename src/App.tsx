@@ -16,6 +16,7 @@ const SessionList = lazy(() => import('./pages/sessions/SessionList'))
 const HomePage = lazy(() => import('./pages/home/HomePage'))
 const ChatPage = lazy(() => import('./pages/chat/ChatPage'))
 const AdminPage = lazy(() => import('./pages/admin/AdminPage'))
+const SandboxPage = lazy(() => import('./pages/admin/SandboxPage'))
 const AgentsPage = lazy(() => import('./pages/agents/AgentsPage'))
 const APIKeysPage = lazy(() => import('./pages/keys/APIKeysPage'))
 
@@ -50,6 +51,9 @@ function AppRoutes() {
       <Route path="/chat" element={<ChatPage />} />
       <Route path="/chat/:id" element={<ChatPage />} />
       <Route path="/admin" element={<AdminPage />} />
+      {import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' && (
+        <Route path="/sandboxes" element={<SandboxPage />} />
+      )}
       <Route path="/agents" element={<AgentsPage />} />
       <Route path="/keys" element={<APIKeysPage />} />
     </Route>

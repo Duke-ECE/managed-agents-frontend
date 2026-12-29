@@ -7,6 +7,7 @@
  */
 import { getSession, handleUnauthorized } from './auth'
 import { localPreviewEnabled, localPreviewFetch } from './local-preview'
+import type { WorkspaceAction } from './workspace-status'
 
 const apiFetch: typeof fetch = localPreviewEnabled ? localPreviewFetch : fetch
 
@@ -41,6 +42,116 @@ export interface SessionRecord {
   created_at: string
   last_active: string
   ended_at?: string
+}
+
+export interface WorkspaceView {
+  workspace_id?: string
+  phase?: string
+  save_state?: string
+  last_saved_at?: string
+  generation?: string
+  active_tasks?: string
+  operation_id?: string
+  policy_revision?: string
+  last_activity_at?: string
+  idle_deadline?: string
+  sleep_deadline?: string
+  lease_deadline?: string
+}
+
+export interface SandboxInventoryEntry {
+  workspace: WorkspaceView
+  instance_id?: string
+  run_started_at?: string
+  paused_at?: string
+  sessions?: { session_id: string; admission_closed?: boolean; ended_at?: string }[]
+}
+
+export async function getSandboxInventory(signal: AbortSignal): Promise<SandboxInventoryEntry[]> {
+  const headers = await authHeaders()
+  const entries: SandboxInventoryEntry[] = []
+  let cursor = ''
+  do {
+    const query = new URLSearchParams({ page_token: cursor })
+    const response = await apiFetch(`${API_BASE}/api/admin/sandboxes?${query}`, { headers, signal })
+    await throwIfNotOk(response)
+    const page = await response.json() as { entries?: SandboxInventoryEntry[]; next_page_token?: string }
+    entries.push(...(page.entries ?? []))
+    if (page.next_page_token && page.next_page_token <= cursor) throw new Error('Invalid inventory page')
+    cursor = page.next_page_token ?? ''
+  } while (cursor)
+  return entries
+}
+
+export interface OwnedWorkspace { workspace_id: string; title: string }
+
+export async function listOwnedWorkspaces(pageToken: string, signal: AbortSignal): Promise<{ workspaces: OwnedWorkspace[]; next_page_token?: string }> {
+  const query = new URLSearchParams({ page_token: pageToken })
+  const response = await apiFetch(`${API_BASE}/api/workspaces?${query}`, { headers: await authHeaders(), signal })
+  await throwIfNotOk(response)
+  return response.json()
+}
+
+export interface WorkspaceOperation {
+  operation_id: string
+  state: string
+}
+
+export type SandboxPolicy = {
+  idle_pause_enabled: boolean
+  idle_timeout_seconds: string
+  sleep_retention_seconds: string
+  provider_lease_seconds: string
+  archive_timeout_seconds: string
+}
+
+export interface SandboxPolicyRevision { revision: string; policy: SandboxPolicy }
+export interface SandboxPolicyBounds { field: string; minimum: string; maximum: string }
+
+export async function getSandboxPolicy(signal?: AbortSignal): Promise<{ current: SandboxPolicyRevision; bounds: SandboxPolicyBounds[] }> {
+  const res = await apiFetch(`${API_BASE}/api/admin/workspace-policy`, { headers: await authHeaders(), signal })
+  await throwIfNotOk(res)
+  return res.json()
+}
+
+export async function updateSandboxPolicy(expected: string, policy: SandboxPolicy): Promise<SandboxPolicyRevision> {
+  const res = await apiFetch(`${API_BASE}/api/admin/workspace-policy`, {
+    method: 'PUT',
+    headers: { ...await authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ request_id: crypto.randomUUID(), expected_revision: expected, policy }),
+  })
+  await throwIfNotOk(res)
+  return (await res.json()).revision
+}
+
+export async function requestWorkspaceAction(sessionId: string, action: WorkspaceAction, generation: string): Promise<WorkspaceOperation> {
+  const res = await apiFetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/workspace/actions`, {
+    method: 'POST',
+    headers: { ...await authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, generation, request_id: crypto.randomUUID() }),
+  })
+  await throwIfNotOk(res)
+  return (await res.json()).operation
+}
+
+export async function getWorkspaceOperation(sessionId: string, operationId: string, signal: AbortSignal): Promise<WorkspaceOperation> {
+  const res = await apiFetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/workspace/operations/${encodeURIComponent(operationId)}`, {
+    headers: await authHeaders(),
+    signal,
+  })
+  await throwIfNotOk(res)
+  return (await res.json()).operation
+}
+
+export async function getWorkspace(sessionId: string, signal: AbortSignal): Promise<WorkspaceView> {
+  const res = await apiFetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/workspace`, {
+    headers: await authHeaders(),
+    signal,
+  })
+  await throwIfNotOk(res)
+  const response: { workspace?: WorkspaceView } = await res.json()
+  if (!response.workspace) throw new Error('Sandbox status is unavailable')
+  return response.workspace
 }
 
 export interface TranscriptMessage {
@@ -113,6 +224,7 @@ async function throwIfNotOk(res: Response): Promise<void> {
 export interface CreateSessionOptions {
   llm?: LlmConfig
   agentId?: string
+  workspaceId?: string
 }
 
 export async function createSession(opts?: CreateSessionOptions): Promise<string> {
@@ -123,9 +235,10 @@ export async function createSession(opts?: CreateSessionOptions): Promise<string
     // template is selected it governs the session's LLM/prompt/tools and any
     // llm body is ignored, so only one of the two is ever sent. With neither,
     // the backend injects the platform default provider.
-    body: JSON.stringify(
-      opts?.agentId ? { agent_id: opts.agentId } : opts?.llm ? { llm: opts.llm } : {},
-    ),
+    body: JSON.stringify({
+      ...(opts?.agentId ? { agent_id: opts.agentId } : opts?.llm ? { llm: opts.llm } : {}),
+      ...(opts?.workspaceId ? { workspace_id: opts.workspaceId } : {}),
+    }),
   })
   await throwIfNotOk(res)
   const data = (await res.json()) as { session_id: string }

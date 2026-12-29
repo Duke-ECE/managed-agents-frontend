@@ -2,7 +2,7 @@ import { Suspense, useEffect, useRef, useState, type CSSProperties, type Pointer
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   MessagesSquare, MessageSquare, House, Sun, Moon, Monitor, Loader2,
-  PanelLeftOpen, PanelLeftClose, LogOut, ShieldCheck, Bot, KeyRound, BookOpen, ExternalLink,
+  PanelLeftOpen, PanelLeftClose, LogOut, ShieldCheck, Bot, KeyRound, BookOpen, ExternalLink, Box,
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '../utils/format'
@@ -34,9 +34,15 @@ const breadcrumbMap: Record<string, string> = {
   chat: 'Chat',
   sessions: 'Sessions',
   admin: 'LLM Access',
+  sandboxes: 'Sandbox',
   agents: 'Agents',
   keys: 'API Keys',
 }
+
+const adminNavItems: NavItem[] = [
+  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/sandboxes', label: 'Sandbox', icon: Box }] : []),
+  { to: '/admin', label: 'LLM Access', icon: ShieldCheck },
+]
 
 const SIDEBAR_WIDTH_KEY = 'managed-agents-sidebar-width'
 const COMPACT_SIDEBAR_WIDTH = 56
@@ -135,7 +141,7 @@ function Sidebar({ open, isAdmin, width, resizing, onWidthChange, onResizeStateC
       {/* Nav */}
       <nav className={cn('flex-1 space-y-1 overflow-y-auto px-3 py-4', compact && 'md:px-2')}>
         <div className={cn('px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-500', compact && 'md:hidden')}>Platform</div>
-        {[...navItems, ...(isAdmin ? [{ to: '/admin', label: 'LLM Access', icon: ShieldCheck }] : [])].map(({ to, label, icon: Icon, end }: NavItem) => (
+        {[...navItems, ...(isAdmin ? adminNavItems : [])].map(({ to, label, icon: Icon, end }: NavItem) => (
           <NavLink
             key={to}
             to={to}
