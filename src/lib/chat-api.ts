@@ -57,6 +57,7 @@ export interface WorkspaceView {
   idle_deadline?: string
   sleep_deadline?: string
   lease_deadline?: string
+  admission_closed?: boolean
 }
 
 export interface SandboxInventoryEntry {
@@ -64,7 +65,7 @@ export interface SandboxInventoryEntry {
   instance_id?: string
   run_started_at?: string
   paused_at?: string
-  sessions?: { session_id: string; admission_closed?: boolean; ended_at?: string }[]
+  sessions?: { session_id: string; title?: string; admission_closed?: boolean; ended_at?: string }[]
 }
 
 export async function getSandboxInventory(signal: AbortSignal): Promise<SandboxInventoryEntry[]> {
@@ -466,13 +467,14 @@ export interface SessionPage {
   has_more: boolean
 }
 
-export async function listSessions(opts?: { limit?: number; offset?: number }): Promise<SessionPage> {
+export async function listSessions(opts?: { limit?: number; offset?: number; signal?: AbortSignal }): Promise<SessionPage> {
   const params = new URLSearchParams()
   if (opts?.limit != null) params.set('limit', String(opts.limit))
   if (opts?.offset != null) params.set('offset', String(opts.offset))
   const qs = params.toString()
   const res = await apiFetch(`${API_BASE}/api/sessions${qs ? `?${qs}` : ''}`, {
     headers: await authHeaders(),
+    signal: opts?.signal,
   })
   await throwIfNotOk(res)
   const data = (await res.json()) as { sessions?: SessionRecord[]; has_more?: boolean }

@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, RefreshCw } from 'lucide-react'
+import { Link, useOutletContext } from 'react-router-dom'
 import { Card, PageHeader } from '../../components/Primitives'
 import StatusBadge from '../../components/StatusBadge'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { NativeSelect } from '../../components/ui/native-select'
-import { ApiError, getSandboxInventory, type SandboxInventoryEntry } from '../../lib/chat-api'
-import { sandboxMatchesFilter, sandboxMilestone, sandboxState, sandboxTotals, type SandboxFilter } from '../../lib/sandbox-inventory'
+import { ApiError, getSandboxInventory, getWorkspace, listSessions, type SandboxInventoryEntry } from '../../lib/chat-api'
+import { groupMySandboxes, type MySandboxSession } from '../../lib/my-sandboxes'
+import { sandboxMatchesFilter, sandboxMilestone, sandboxPhaseState, sandboxState, sandboxTotals, type SandboxFilter } from '../../lib/sandbox-inventory'
 import { workspaceLabel } from '../../lib/workspace-status'
 import { SandboxPolicyEditor } from './SandboxPolicy'
 
@@ -23,9 +25,9 @@ const filters: { id: SandboxFilter; label: string }[] = [
   { id: 'inactive', label: 'Released or no sandbox' },
 ]
 
-function SandboxRow({ entry }: { entry: SandboxInventoryEntry }) {
+function SandboxRow({ entry, ownerTitle }: { entry: SandboxInventoryEntry; ownerTitle?: string }) {
   const { workspace, sessions = [] } = entry
-  const state = sandboxState(entry)
+  const state = ownerTitle ? sandboxPhaseState(workspace) : sandboxState(entry)
   const milestone = sandboxMilestone(workspace)
   const firstSession = sessions[0]?.session_id
   const times = [
@@ -44,7 +46,9 @@ function SandboxRow({ entry }: { entry: SandboxInventoryEntry }) {
         <summary className={`relative grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-2 rounded-lg px-3 py-3 text-left hover:bg-ink-800 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent lg:rounded-none lg:px-4 [&::-webkit-details-marker]:hidden ${inventoryColumns}`}>
           <span className="sr-only">Lifecycle and sessions</span>
           <span className="min-w-0">
-            <span title={entry.instance_id} className="block truncate font-medium text-ink-100">{entry.instance_id || 'No current instance'}</span>
+            <span title={ownerTitle || entry.instance_id} className="block truncate font-medium text-ink-100">
+              {ownerTitle || entry.instance_id || 'No current instance'}
+            </span>
             {workspace.workspace_id && (
               <span className="block truncate font-mono text-xs text-ink-300">Workspace {workspace.workspace_id.slice(0, 8)}</span>
             )}
@@ -93,7 +97,11 @@ function SandboxRow({ entry }: { entry: SandboxInventoryEntry }) {
               <ul className="space-y-1">
                 {sessions.map(session => (
                   <li key={session.session_id} className="flex flex-wrap gap-x-2">
-                    <span className="break-all font-mono">{session.session_id}</span>
+                    {ownerTitle ? (
+                      <Link to={`/chat/${encodeURIComponent(session.session_id)}`} className="min-w-0 break-words text-accent underline">
+                        {session.title || session.session_id}
+                      </Link>
+                    ) : <span className="break-all font-mono">{session.session_id}</span>}
                     <span className="text-ink-300">{session.admission_closed ? 'Access closed' : 'Access open'}</span>
                   </li>
                 ))}
@@ -106,7 +114,7 @@ function SandboxRow({ entry }: { entry: SandboxInventoryEntry }) {
   )
 }
 
-export default function SandboxPage() {
+function AdminSandboxPage() {
   const [inventory, setInventory] = useState<{ entries: SandboxInventoryEntry[]; checkedAt: string }>()
   const [failure, setFailure] = useState<number>()
   const [loading, setLoading] = useState(true)
@@ -225,4 +233,87 @@ export default function SandboxPage() {
       )}
     </div>
   )
+}
+
+const myPageSize = 12
+
+function MySandboxPage() {
+  const [request, setRequest] = useState({ offset: 0 })
+  const [sessions, setSessions] = useState<MySandboxSession[]>([])
+  const [nextOffset, setNextOffset] = useState<number>()
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    const abort = new AbortController()
+    const { signal } = abort
+    async function load() {
+      const page = await listSessions({ limit: myPageSize, offset: request.offset, signal })
+      const results = await Promise.all(page.sessions.map(async (session): Promise<MySandboxSession> => {
+        try {
+          return { session, workspace: await getWorkspace(session.id, signal) }
+        } catch {
+          return { session }
+        }
+      }))
+      if (signal.aborted) return
+      setSessions(previous => request.offset ? [...previous, ...results] : results)
+      setNextOffset(page.has_more && page.sessions.length ? request.offset + page.sessions.length : undefined)
+    }
+    void load().catch(() => {
+      if (!signal.aborted) setFailed(true)
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false)
+    })
+    return () => abort.abort()
+  }, [request])
+
+  function loadPage(offset: number) {
+    setFailed(false)
+    setLoading(true)
+    setRequest({ offset })
+  }
+
+  const entries = groupMySandboxes(sessions)
+
+  return (
+    <div className="mx-auto w-full min-w-0 max-w-[1100px]">
+      <PageHeader
+        title="Sandbox"
+        description="Check the workspaces linked to your chats."
+        actions={<Button variant="outline" disabled={loading} onClick={() => loadPage(0)}>
+          <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          Refresh
+        </Button>}
+      />
+      <Card>
+        {entries.length > 0 && (
+          <>
+            <div aria-hidden="true" className={`hidden gap-3 border-b border-ink-700 px-4 py-2 text-xs font-medium text-ink-300 lg:grid ${inventoryColumns}`}>
+              <span>Workspace</span><span>Status</span><span>Sessions</span><span>Files</span><span>Next milestone</span><span />
+            </div>
+            <ul className="space-y-2 p-2 lg:space-y-0 lg:p-0">
+              {entries.map(entry => <SandboxRow key={entry.key} entry={entry} ownerTitle={entry.title} />)}
+            </ul>
+          </>
+        )}
+        {loading && <p role="status" className="p-4 text-sm text-ink-300">Loading your sandboxes…</p>}
+        {failed && <p role="alert" className="p-4 text-sm text-warn">Could not load your sandboxes.</p>}
+        {!loading && !failed && !entries.length && (
+          <p className="p-4 text-sm text-ink-300">No sandboxes found in your {nextOffset === undefined ? 'chats' : 'recent chats'}.</p>
+        )}
+        {failed ? (
+          <div className="px-4 pb-4"><Button variant="outline" onClick={() => loadPage(request.offset)}>Retry</Button></div>
+        ) : nextOffset !== undefined && (
+          <div className="p-3"><Button variant="outline" disabled={loading} onClick={() => loadPage(nextOffset)}>Load older chats</Button></div>
+        )}
+      </Card>
+    </div>
+  )
+}
+
+export default function SandboxPage() {
+  const isAdmin = useOutletContext<boolean | null>()
+  if (isAdmin === null) return <p role="status">Loading Sandbox…</p>
+  return isAdmin ? <AdminSandboxPage /> : <MySandboxPage />
 }

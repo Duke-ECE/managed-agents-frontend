@@ -26,6 +26,7 @@ const navItems: NavItem[] = [
   { to: '/chat', label: 'Chat', icon: MessageSquare },
   { to: '/sessions', label: 'Sessions', icon: MessagesSquare },
   { to: '/agents', label: 'Agents', icon: Bot },
+  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/sandboxes', label: 'Sandbox', icon: Box }] : []),
   { to: '/keys', label: 'API Keys', icon: KeyRound },
 ]
 
@@ -40,7 +41,6 @@ const breadcrumbMap: Record<string, string> = {
 }
 
 const adminNavItems: NavItem[] = [
-  ...(import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' ? [{ to: '/sandboxes', label: 'Sandbox', icon: Box }] : []),
   { to: '/admin', label: 'LLM Access', icon: ShieldCheck },
 ]
 
@@ -339,7 +339,7 @@ export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme
   const [resizing, setResizing] = useState(false)
   // The nav item is cosmetic — the backend's /api/admin/* routes are the gate.
   // A failed /api/me (network) just hides the item.
-  const [isAdmin, setIsAdmin] = useState(false)
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null)
 
   useEffect(() => {
     try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth)) } catch { /* ignore */ }
@@ -349,14 +349,14 @@ export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme
     let cancelled = false
     fetchMe()
       .then((me) => { if (!cancelled) setIsAdmin(me.is_admin) })
-      .catch(() => {})
+      .catch(() => { if (!cancelled) setIsAdmin(false) })
     return () => { cancelled = true }
   }, [])
 
   return (
     <div className="app-canvas min-h-screen" style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
       {open && <button aria-label="Close navigation" className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm md:hidden" onClick={() => setOpen(false)} />}
-      <Sidebar open={open} isAdmin={isAdmin} width={sidebarWidth} resizing={resizing} onWidthChange={setSidebarWidth} onResizeStateChange={setResizing} onNavigate={() => setOpen(false)} />
+      <Sidebar open={open} isAdmin={isAdmin === true} width={sidebarWidth} resizing={resizing} onWidthChange={setSidebarWidth} onResizeStateChange={setResizing} onNavigate={() => setOpen(false)} />
 
       {/* Foreground: the floating, rounded content panel */}
       <div className={cn(resizing ? 'transition-none' : 'transition-[padding] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]', open ? 'md:pl-[var(--sidebar-width)]' : 'pl-0')}>
@@ -372,7 +372,7 @@ export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme
                     </div>
                   }
                 >
-                  <Outlet />
+                  <Outlet context={isAdmin} />
                 </Suspense>
               </div>
             </main>

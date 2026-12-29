@@ -3,13 +3,13 @@ import type { SandboxInventoryEntry, WorkspaceView } from './chat-api'
 type SandboxState = 'running' | 'sleeping' | 'changing' | 'uncertain' | 'inactive'
 export type SandboxFilter = SandboxState | 'current' | 'all'
 
-export function sandboxState({ instance_id, workspace }: SandboxInventoryEntry): SandboxState {
+export function sandboxPhaseState(workspace: WorkspaceView): SandboxState {
   switch (workspace.phase) {
     case 'WORKSPACE_PHASE_READY':
     case 'WORKSPACE_PHASE_BUSY':
-      return instance_id ? 'running' : 'uncertain'
+      return 'running'
     case 'WORKSPACE_PHASE_SLEEPING':
-      return instance_id ? 'sleeping' : 'uncertain'
+      return 'sleeping'
     case 'WORKSPACE_PHASE_PROVISIONING':
     case 'WORKSPACE_PHASE_RESTORING':
     case 'WORKSPACE_PHASE_PAUSING':
@@ -19,10 +19,17 @@ export function sandboxState({ instance_id, workspace }: SandboxInventoryEntry):
       return 'changing'
     case 'WORKSPACE_PHASE_ABSENT':
     case 'WORKSPACE_PHASE_RELEASED':
-      return instance_id ? 'uncertain' : 'inactive'
+      return 'inactive'
     default:
       return 'uncertain'
   }
+}
+
+export function sandboxState({ instance_id, workspace }: SandboxInventoryEntry): SandboxState {
+  const state = sandboxPhaseState(workspace)
+  if ((state === 'running' || state === 'sleeping') && !instance_id) return 'uncertain'
+  if (state === 'inactive' && instance_id) return 'uncertain'
+  return state
 }
 
 export function sandboxMatchesFilter(entry: SandboxInventoryEntry, filter: SandboxFilter) {
