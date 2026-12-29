@@ -289,6 +289,16 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   await throwIfNotOk(res)
 }
 
+/** PATCH /api/workspaces/:id/title — owner-scoped project display name. 204 on success. */
+export async function renameWorkspace(workspaceId: string, title: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/workspaces/${encodeURIComponent(workspaceId)}/title`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ title }),
+  })
+  await throwIfNotOk(res)
+}
+
 export interface PlatformAPIKey {
   id: string
   name: string

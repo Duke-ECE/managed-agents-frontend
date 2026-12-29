@@ -13,7 +13,8 @@ import type { SessionRecord } from '../../lib/chat-api'
  * available, chats bound to a project are grouped under Projects; the rest
  * stay in Recents. A search box filters the loaded sessions client-side;
  * "Load more" appends the next page. Hover actions: rename (inline), end,
- * delete (purge, confirmed).
+ * delete (purge, confirmed). Project rows toggle in place and expose an
+ * inline display-name editor.
  */
 export default function ChatSidebar({
   sessions,
@@ -28,6 +29,7 @@ export default function ChatSidebar({
   onSelect,
   onEnd,
   onRename,
+  onRenameProject,
   onDelete,
   onLoadMore,
   onPrefetchSession,
@@ -50,6 +52,8 @@ export default function ChatSidebar({
   onEnd: (id: string) => void
   /** rename; an empty title is a no-op and never reaches here */
   onRename: (id: string, title: string) => void
+  /** rename a project; an empty title is a no-op and never reaches here */
+  onRenameProject: (id: string, title: string) => void
   /** hard-delete (purge) after the danger confirmation */
   onDelete: (id: string) => void
   onLoadMore: () => void
@@ -61,6 +65,8 @@ export default function ChatSidebar({
   const [renameDraft, setRenameDraft] = useState('')
   const [purgeTarget, setPurgeTarget] = useState<SessionRecord | null>(null)
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null)
+  const [projectRenameDraft, setProjectRenameDraft] = useState('')
 
   const sorted = [...(sessions ?? [])].sort((a, b) => {
     if ((a.status === 'active') !== (b.status === 'active')) return a.status === 'active' ? -1 : 1
@@ -86,6 +92,17 @@ export default function ChatSidebar({
     const title = renameDraft.trim()
     setRenamingId(null)
     if (title) onRename(sid, title) // empty = no-op
+  }
+
+  const startProjectRename = (group: { id: string; title: string }) => {
+    setProjectRenameDraft(group.title)
+    setRenamingProjectId(group.id)
+  }
+
+  const commitProjectRename = (id: string) => {
+    const title = projectRenameDraft.trim()
+    setRenamingProjectId(null)
+    if (title) onRenameProject(id, title)
   }
 
   const toggleProject = (id: string) => {
@@ -134,6 +151,7 @@ export default function ChatSidebar({
             type="text"
             autoFocus
             value={renameDraft}
+            aria-label={`Chat name for ${s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`}`}
             onChange={(e) => setRenameDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') commitRename(s.id)
@@ -146,6 +164,7 @@ export default function ChatSidebar({
           <button
             type="button"
             onClick={() => onSelect(s.id)}
+            title={s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`}
             className="min-w-0 flex-1 px-3 py-2 text-left"
           >
             <div className={cn('truncate text-[13px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
@@ -158,7 +177,7 @@ export default function ChatSidebar({
           </button>
         )}
         {!renaming && (
-          <div className="mr-2 flex shrink-0 items-center gap-0.5 opacity-0 transition-all group-hover:opacity-100">
+          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg bg-gradient-to-l from-ink-900 via-ink-900/95 to-transparent pl-6 pr-2 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
             <button
               type="button"
               title="Rename this chat"
@@ -192,7 +211,7 @@ export default function ChatSidebar({
   }
 
   return (
-    <aside className="flex h-full w-64 max-w-[85vw] shrink-0 flex-col overflow-hidden border-r border-ink-800 bg-ink-900">
+    <aside id="chat-sessions" aria-label="Chats" className="flex h-full w-full shrink-0 flex-col overflow-hidden border-r border-ink-800 bg-ink-900">
       <div className="space-y-2 p-3">
         <Button
           type="button"
@@ -246,30 +265,62 @@ export default function ChatSidebar({
                   <div className="px-3 pb-1 pt-3 text-[11px] font-medium text-ink-500">Projects</div>
                   {projectGroups.map((group) => {
                     const expanded = q !== '' || expandedProjects.has(group.id)
+                    const renaming = renamingProjectId === group.id
                     return (
                       <div key={group.id} className="mb-1">
-                        <button
-                          type="button"
-                          aria-expanded={expanded}
-                          title={expanded ? `Collapse ${group.title}` : `Expand ${group.title}`}
-                          onClick={() => toggleProject(group.id)}
-                          className="flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-[12px] font-medium text-ink-300 transition-colors hover:bg-ink-500/[0.07] hover:text-ink-100"
-                        >
-                          <ChevronRight
-                            className={cn(
-                              'h-3.5 w-3.5 shrink-0 text-ink-500 transition-transform',
-                              expanded && 'rotate-90',
-                            )}
-                            aria-hidden="true"
-                          />
-                          <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          <span className="min-w-0 flex-1 truncate">{group.title}</span>
-                          <span className="shrink-0 text-[10px] font-normal text-ink-600">
-                            {group.sessions.length}
-                          </span>
-                        </button>
-                        {expanded && (
-                          <div className="space-y-0.5 pb-1 pl-7">
+                        {renaming ? (
+                          <div className="flex items-center gap-1.5 rounded-lg px-3 py-1.5">
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-ink-400" aria-hidden="true" />
+                            <Input
+                              type="text"
+                              autoFocus
+                              value={projectRenameDraft}
+                              maxLength={120}
+                              aria-label={`Project name for ${group.title}`}
+                              onChange={(e) => setProjectRenameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitProjectRename(group.id)
+                                else if (e.key === 'Escape') setRenamingProjectId(null)
+                              }}
+                              onBlur={() => commitProjectRename(group.id)}
+                              className="h-7 min-w-0 flex-1 border-accent px-2 text-[12px]"
+                            />
+                          </div>
+                        ) : (
+                          <div className="group/project relative flex items-center">
+                            <button
+                              type="button"
+                              aria-expanded={expanded}
+                              title={expanded ? `Collapse ${group.title}` : `Expand ${group.title}`}
+                              onClick={() => toggleProject(group.id)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-[12px] font-medium text-ink-300 transition-colors hover:bg-ink-500/[0.07] hover:text-ink-100"
+                            >
+                              <ChevronRight
+                                className={cn(
+                                  'h-3.5 w-3.5 shrink-0 text-ink-500 transition-transform',
+                                  expanded && 'rotate-90',
+                                )}
+                                aria-hidden="true"
+                              />
+                              <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span className="min-w-0 flex-1 truncate" title={group.title}>{group.title}</span>
+                              <span className="shrink-0 text-[10px] font-normal text-ink-600 transition-opacity group-hover/project:opacity-0">
+                                {group.sessions.length}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Rename project ${group.title}`}
+                              title="Rename project"
+                              onClick={() => startProjectRename(group)}
+                              className="absolute right-2 flex h-6 w-6 items-center justify-center rounded-md bg-ink-900 text-ink-500 opacity-0 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200 focus-visible:opacity-100 group-hover/project:opacity-100"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                        {expanded && !renaming && (
+                          <div className="space-y-0.5 pb-1 pl-10">
                             {group.sessions.map(renderSession)}
                           </div>
                         )}

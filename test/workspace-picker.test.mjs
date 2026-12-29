@@ -24,3 +24,9 @@ test('searches chat titles, original names, and IDs case-insensitively', () => {
     assert.deepEqual(workspaceChoices(items, recent, query).map(({ id }) => id), ['aaa'])
   }
 })
+
+test('prefers an authoritative project name over a stale recent label', () => {
+  const renamed = [{ workspace_id: 'aaa', title: 'Renamed project' }]
+  const stale = { aaa: { title: 'Old chat title', usedAt: 2 } }
+  assert.deepEqual(workspaceChoices(renamed, stale, '').map(({ label }) => label), ['Renamed project'])
+})

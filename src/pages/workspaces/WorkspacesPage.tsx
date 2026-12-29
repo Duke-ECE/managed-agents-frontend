@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, Bot, ChevronRight, Folder, FolderOpen, MessageSquare, Plus, RefreshCw, Search } from 'lucide-react'
+import { ArrowDown, Bot, ChevronRight, Folder, FolderOpen, MessageSquare, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Card, PageHeader, Skeleton } from '../../components/Primitives'
 import StatusBadge from '../../components/StatusBadge'
 import { NativeSelect } from '../../components/ui/native-select'
 import { Button } from '../../components/ui/button'
-import { getWorkspace, listAgents, listOwnedWorkspaces, listSessions, type OwnedWorkspace } from '../../lib/chat-api'
+import { Input } from '../../components/ui/input'
+import { getWorkspace, listAgents, listOwnedWorkspaces, listSessions, renameWorkspace, type OwnedWorkspace } from '../../lib/chat-api'
 import { groupMySandboxes, type MySandboxSession } from '../../lib/my-sandboxes'
+import { updateCachedSessionProjectTitles } from '../../lib/session-projects'
 import { sandboxPhaseState } from '../../lib/sandbox-inventory'
 import { workspaceLabel, workspaceRuntimeLabel } from '../../lib/workspace-status'
 import { cn } from '../../utils/format'
@@ -26,6 +28,10 @@ export default function WorkspacesPage() {
   const [nextOffset, setNextOffset] = useState<number>()
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
+  const [renamingProject, setRenamingProject] = useState(false)
+  const [projectTitleDraft, setProjectTitleDraft] = useState('')
+  const [savingTitle, setSavingTitle] = useState(false)
+  const [titleError, setTitleError] = useState('')
 
   useEffect(() => {
     const project = searchParams.get('project')
@@ -90,6 +96,43 @@ export default function WorkspacesPage() {
   const projects = groupMySandboxes(sessions, catalog)
   const selected = projects.find(project => project.key === selectedKey) ?? projects[0]
   const projectId = selected?.workspace.workspace_id
+
+  useEffect(() => {
+    setRenamingProject(false)
+    setProjectTitleDraft('')
+    setTitleError('')
+  }, [selected?.key])
+
+  function beginProjectRename() {
+    if (!selected) return
+    setProjectTitleDraft(selected.title)
+    setTitleError('')
+    setRenamingProject(true)
+  }
+
+  async function saveProjectTitle() {
+    if (!projectId) return
+    const title = projectTitleDraft.trim()
+    if (!title) {
+      setTitleError('Project name is required.')
+      return
+    }
+    setSavingTitle(true)
+    setTitleError('')
+    try {
+      await renameWorkspace(projectId, title)
+      setCatalog(list => list.some(project => project.workspace_id === projectId)
+        ? list.map(project => project.workspace_id === projectId ? { ...project, title } : project)
+        : [...list, { workspace_id: projectId, title }])
+      updateCachedSessionProjectTitles(projectId, title)
+      setRenamingProject(false)
+    } catch (error) {
+      setTitleError(error instanceof Error ? error.message : 'Could not rename project.')
+    } finally {
+      setSavingTitle(false)
+    }
+  }
+
   const search = query.trim().toLocaleLowerCase()
   const matchingProjects = projects.filter(project =>
     project.title.toLocaleLowerCase().includes(search) || project.key.includes(search),
@@ -195,9 +238,65 @@ export default function WorkspacesPage() {
           <section aria-labelledby="project-title" className="flex min-h-0 min-w-0 flex-1 flex-col border-t border-ink-800 lg:border-t-0 lg:border-l">
             <header className="shrink-0 border-b border-ink-800 px-4 py-4 sm:px-5 sm:py-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 id="project-title" className="min-w-0 flex-[1_1_14rem] font-display text-xl leading-tight font-semibold tracking-tight text-ink-50 [overflow-wrap:anywhere] sm:text-2xl">
-                  {selected.title}
-                </h2>
+                <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2">
+                  {renamingProject ? (
+                    <form
+                      className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        void saveProjectTitle()
+                      }}
+                    >
+                      <Input
+                        type="text"
+                        autoFocus
+                        value={projectTitleDraft}
+                        maxLength={120}
+                        aria-label="Project name"
+                        disabled={savingTitle}
+                        onChange={event => setProjectTitleDraft(event.target.value)}
+                        onKeyDown={event => {
+                          if (event.key === 'Escape') {
+                            setRenamingProject(false)
+                            setTitleError('')
+                          }
+                        }}
+                        className="h-9 min-w-0 flex-1 text-base sm:text-lg"
+                      />
+                      <Button type="submit" size="sm" disabled={savingTitle || !projectTitleDraft.trim()}>
+                        {savingTitle ? 'Saving…' : 'Save'}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingTitle}
+                        onClick={() => {
+                          setRenamingProject(false)
+                          setTitleError('')
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </form>
+                  ) : (
+                    <>
+                      <h2 id="project-title" className="min-w-0 flex-1 font-display text-xl leading-tight font-semibold tracking-tight text-ink-50 [overflow-wrap:anywhere] sm:text-2xl">
+                        {selected.title}
+                      </h2>
+                      {workspaceSharing && projectId && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="Rename project"
+                          title="Rename project"
+                          onClick={beginProjectRename}
+                        >
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
                 {workspaceSharing && projectId && (
                   <Button size="sm" asChild>
                     <Link to="/chat" state={{ workspace: { id: projectId, label: selected.title } }}>
@@ -206,6 +305,7 @@ export default function WorkspacesPage() {
                   </Button>
                 )}
               </div>
+              {titleError && <p role="alert" className="mt-2 text-xs text-bad">{titleError}</p>}
               <dl className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <dt className="font-medium text-ink-300">Sandbox</dt>

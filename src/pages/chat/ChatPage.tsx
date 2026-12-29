@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent, type ReactNode,
+} from 'react'
 import { Link, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import {
   AlertTriangle, Bot, Boxes, ChevronDown, CircleCheck, CircleX, Loader2,
@@ -12,6 +15,9 @@ import Markdown from './Markdown'
 import { WorkspaceStatus } from './WorkspaceStatus'
 import { WorkspacePicker } from './WorkspacePicker'
 import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-choices'
+import {
+  readCachedSessionProjects, writeCachedSessionProjects, type SessionProject,
+} from '../../lib/session-projects'
 import { SwrCache, TRANSCRIPT_STORAGE_PREFIX } from './transcript-cache'
 import {
   ApiError,
@@ -25,6 +31,7 @@ import {
   listAgents,
   listSessions,
   purgeSession,
+  renameWorkspace,
   renameSession,
   streamSessionMessage,
   turnUsage,
@@ -45,35 +52,22 @@ const HISTORY_PAGE_SIZE = 50
 const LAST_AGENT_KEY = 'managed-agents-last-agent'
 const workspaceSharing = import.meta.env.VITE_WORKSPACE_SHARING === '1'
 const projectGroupingEnabled = workspaceSharing && import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1'
-const SESSION_PROJECTS_CACHE_PREFIX = 'managed-agents-chat-projects:v1:'
+const SIDEBAR_WIDTH_KEY = 'managed-agents-chat-sidebar-width'
+const DEFAULT_SIDEBAR_WIDTH = 288
+const MIN_SIDEBAR_WIDTH = 220
+const MAX_SIDEBAR_WIDTH = 520
+const SIDEBAR_WIDTH_STEP = 16
 
-type SessionProject = { id: string; title: string }
-
-function readCachedSessionProjects(owner: string): Record<string, SessionProject> | null {
-  try {
-    const raw = localStorage.getItem(SESSION_PROJECTS_CACHE_PREFIX + owner)
-    if (!raw) return null
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    const mapping: Record<string, SessionProject> = {}
-    for (const [sessionId, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-      const project = value as { id?: unknown; title?: unknown }
-      if (typeof project.id === 'string' && typeof project.title === 'string') {
-        mapping[sessionId] = { id: project.id, title: project.title }
-      }
-    }
-    return mapping
-  } catch {
-    return null
-  }
+function clampSidebarWidth(width: number) {
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)))
 }
 
-function writeCachedSessionProjects(owner: string, mapping: Record<string, SessionProject>) {
+function storedSidebarWidth() {
   try {
-    localStorage.setItem(SESSION_PROJECTS_CACHE_PREFIX + owner, JSON.stringify(mapping))
+    const stored = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    return Number.isFinite(stored) && stored > 0 ? clampSidebarWidth(stored) : DEFAULT_SIDEBAR_WIDTH
   } catch {
-    // Grouping cache is optional when storage is unavailable.
+    return DEFAULT_SIDEBAR_WIDTH
   }
 }
 
@@ -350,6 +344,8 @@ export default function ChatPage() {
     : (location.state?.workspace as WorkspaceChoice | undefined) ?? null
   const workspaceOwner = me?.user_id ?? ''
   const [endError, setEndError] = useState('')
+  const [sidebarWidth, setSidebarWidth] = useState(storedSidebarWidth)
+  const sidebarResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
   const currentRoute = useRef(routeId)
   useEffect(() => { currentRoute.current = routeId }, [routeId])
 
@@ -378,6 +374,19 @@ export default function ChatPage() {
   useEffect(() => {
     setHeaderTitle(newProjectDraft ? 'New project' : routeId ? (sessionTitle || 'Chat') : 'New chat')
   }, [newProjectDraft, routeId, sessionTitle, setHeaderTitle])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth))
+    } catch {
+      // Resizing still works for this page when storage is unavailable.
+    }
+  }, [sidebarWidth])
+
+  useEffect(() => () => {
+    document.body.style.removeProperty('user-select')
+    document.body.style.removeProperty('cursor')
+  }, [])
 
   const abortRef = useRef<AbortController | null>(null)
   const nextMsgId = useRef(1)
@@ -764,6 +773,32 @@ export default function ChatPage() {
       .catch(() => {}) // the old title stays; the next list refresh settles it
   }, [])
 
+  // Projects store their own owner-scoped display name; update every loaded
+  // chat mapping entry so the sidebar group and the composer picker agree
+  // immediately, then let the next usage refresh settle the persisted value.
+  const renameProject = useCallback((id: string, title: string) => {
+    const nextTitle = title.trim()
+    if (!nextTitle) return
+    renameWorkspace(id, nextTitle)
+      .then(() => {
+        setSessionProjects((current) => {
+          if (!current) return current
+          const next: Record<string, SessionProject> = {}
+          let changed = false
+          for (const [sessionId, project] of Object.entries(current)) {
+            if (project.id === id && project.title !== nextTitle) {
+              next[sessionId] = { ...project, title: nextTitle }
+              changed = true
+            } else {
+              next[sessionId] = project
+            }
+          }
+          return changed ? next : current
+        })
+      })
+      .catch(() => {}) // keep the old name; the next refresh settles it
+  }, [])
+
   // Hard delete (purge): session + transcript are gone server-side, so drop
   // every local trace too (SWR cache, sessionStorage entry, sidebar, title).
   const purgeChat = useCallback(
@@ -1014,11 +1049,55 @@ export default function ChatPage() {
     </label>
   ) : null
 
+  const startSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const startWidth = event.currentTarget.parentElement?.getBoundingClientRect().width ?? sidebarWidth
+    sidebarResizeRef.current = { pointerId: event.pointerId, startX: event.clientX, startWidth }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    event.preventDefault()
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'col-resize'
+  }
+
+  const moveSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const state = sidebarResizeRef.current
+    if (!state || state.pointerId !== event.pointerId) return
+    setSidebarWidth(clampSidebarWidth(state.startWidth + event.clientX - state.startX))
+  }
+
+  const finishSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!sidebarResizeRef.current) return
+    sidebarResizeRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    document.body.style.removeProperty('user-select')
+    document.body.style.removeProperty('cursor')
+  }
+
+  const resizeSidebarWithKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = event.key === 'ArrowLeft' ? sidebarWidth - SIDEBAR_WIDTH_STEP
+      : event.key === 'ArrowRight' ? sidebarWidth + SIDEBAR_WIDTH_STEP
+        : event.key === 'Home' ? MIN_SIDEBAR_WIDTH
+          : event.key === 'End' ? MAX_SIDEBAR_WIDTH
+            : null
+    if (next === null) return
+    event.preventDefault()
+    setSidebarWidth(clampSidebarWidth(next))
+  }
+
+  const selectedProjectTitle = selectedWorkspace && sessionProjects
+    ? Object.values(sessionProjects).find(project => project.id === selectedWorkspace.id)?.title
+    : undefined
+  const workspacePickerValue = selectedWorkspace && selectedProjectTitle
+    ? { ...selectedWorkspace, label: selectedProjectTitle }
+    : selectedWorkspace
+
   const projectControl = !routeId && workspaceSharing && !newProjectDraft ? (
     <WorkspacePicker
       key={`${location.key}:${workspaceOwner}`}
       owner={workspaceOwner}
-      value={selectedWorkspace}
+      value={workspacePickerValue}
       onChange={choice => setDraftWorkspace({ key: location.key, choice })}
     />
   ) : import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' && routeId ? (
@@ -1036,10 +1115,13 @@ export default function ChatPage() {
           onClick={() => setMobileSessionsOpen(false)}
         />
       )}
-      <div className={cn(
-        'absolute inset-y-0 left-0 z-20 lg:static lg:z-auto lg:flex',
-        mobileSessionsOpen ? 'flex' : 'hidden',
-      )}>
+      <div
+        className={cn(
+          'absolute inset-y-0 left-0 z-20 max-w-[85vw] lg:relative lg:z-auto lg:flex',
+          mobileSessionsOpen ? 'flex' : 'hidden',
+        )}
+        style={{ width: sidebarWidth }}
+      >
         <ChatSidebar
           sessions={sessions}
           error={sessionsError}
@@ -1053,10 +1135,32 @@ export default function ChatPage() {
           onSelect={(sid) => { navigate(`/chat/${sid}`); setMobileSessionsOpen(false) }}
           onEnd={endChat}
           onRename={renameChat}
+          onRenameProject={renameProject}
           onDelete={purgeChat}
           onLoadMore={loadMoreSessions}
           onPrefetchSession={prefetchSession}
         />
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize chat list"
+          aria-controls="chat-sessions"
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          aria-valuenow={Math.round(sidebarWidth)}
+          tabIndex={0}
+          title="Drag to resize. Double-click to reset."
+          onPointerDown={startSidebarResize}
+          onPointerMove={moveSidebarResize}
+          onPointerUp={finishSidebarResize}
+          onPointerCancel={finishSidebarResize}
+          onLostPointerCapture={finishSidebarResize}
+          onKeyDown={resizeSidebarWithKeyboard}
+          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+          className="group/resize absolute inset-y-0 -right-1 z-30 hidden w-2 cursor-col-resize touch-none select-none focus-visible:outline-none lg:block"
+        >
+          <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-transparent transition-colors group-hover/resize:bg-accent group-focus-visible/resize:bg-accent" />
+        </div>
       </div>
 
       <div className="flex w-full min-w-0 max-w-[1040px] flex-1 flex-col px-4 pb-4 pt-3 sm:px-6 lg:px-8">
