@@ -61,6 +61,7 @@ export interface WorkspaceView {
 }
 
 export interface SandboxInventoryEntry {
+  title?: string
   workspace: WorkspaceView
   instance_id?: string
   run_started_at?: string
@@ -92,6 +93,21 @@ export type SandboxPolicy = {
 export interface SandboxPolicyRevision { revision: string; policy: SandboxPolicy }
 export interface SandboxPolicyBounds { field: string; minimum: string; maximum: string }
 
+export interface SandboxUsageCounts {
+  current: number
+  running: number
+  sleeping: number
+  transitioning: number
+  needs_inspection: number
+  files_saved: number
+  active_tasks: number
+}
+
+export interface SandboxUsage {
+  entries: SandboxInventoryEntry[]
+  counts: SandboxUsageCounts
+}
+
 export async function getSandboxPolicy(signal?: AbortSignal): Promise<{ current: SandboxPolicyRevision; bounds: SandboxPolicyBounds[] }> {
   const res = await apiFetch(`${API_BASE}/api/sandboxes/policy`, { headers: await authHeaders(), signal })
   await throwIfNotOk(res)
@@ -106,6 +122,32 @@ export async function updateSandboxPolicy(expected: string, policy: SandboxPolic
   })
   await throwIfNotOk(res)
   return (await res.json()).revision
+}
+
+export async function getSandboxUsage(signal?: AbortSignal): Promise<SandboxUsage> {
+  const res = await apiFetch(`${API_BASE}/api/sandboxes/usage`, { headers: await authHeaders(), signal })
+  await throwIfNotOk(res)
+  const data = await res.json() as {
+    entries?: SandboxInventoryEntry[]
+    counts?: Partial<Record<keyof SandboxUsageCounts, string | number>>
+  }
+  const count = (value: string | number | undefined) => {
+    const parsed = Number(value ?? 0)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  const counts = data.counts ?? {}
+  return {
+    entries: data.entries ?? [],
+    counts: {
+      current: count(counts.current),
+      running: count(counts.running),
+      sleeping: count(counts.sleeping),
+      transitioning: count(counts.transitioning),
+      needs_inspection: count(counts.needs_inspection),
+      files_saved: count(counts.files_saved),
+      active_tasks: count(counts.active_tasks),
+    },
+  }
 }
 
 export async function requestWorkspaceAction(sessionId: string, action: WorkspaceAction, generation: string): Promise<WorkspaceOperation> {

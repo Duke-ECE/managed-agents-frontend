@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { sandboxMilestone, sandboxMatchesFilter, sandboxTotals, sandboxUsage } from '../src/lib/sandbox-inventory.ts'
+import { sandboxMilestone, sandboxMatchesFilter, sandboxTotals } from '../src/lib/sandbox-inventory.ts'
 
 test('counts one instance per workspace and separates uncertain state from running', () => {
   const entries = [
@@ -41,17 +41,4 @@ test('running shows the earliest applicable deadline and pending operations take
   }
   assert.deepEqual(sandboxMilestone(workspace), { label: 'Lease expires', at: workspace.lease_deadline })
   assert.deepEqual(sandboxMilestone({ ...workspace, operation_id: 'op' }), { label: 'Operation pending' })
-})
-
-test('summarizes owner sandbox usage from workspace state without provider instance IDs', () => {
-  const entries = [
-    { workspace: { phase: 'WORKSPACE_PHASE_READY', save_state: 'WORKSPACE_SAVE_STATE_SAVED', active_tasks: '2' } },
-    { workspace: { phase: 'WORKSPACE_PHASE_SLEEPING', save_state: 'WORKSPACE_SAVE_STATE_SAVED' } },
-    { workspace: { phase: 'WORKSPACE_PHASE_PROVISIONING', save_state: 'WORKSPACE_SAVE_STATE_NEVER' } },
-    { workspace: { phase: 'WORKSPACE_PHASE_RELEASED', save_state: 'WORKSPACE_SAVE_STATE_SAVED' } },
-    { workspace: { phase: 'WORKSPACE_PHASE_ABSENT' } },
-  ]
-  assert.deepEqual(sandboxUsage(entries), {
-    current: 3, running: 1, sleeping: 1, changing: 1, uncertain: 0, saved: 3, activeTasks: 2,
-  })
 })

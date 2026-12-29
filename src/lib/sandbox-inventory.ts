@@ -62,31 +62,3 @@ export function sandboxTotals(entries: SandboxInventoryEntry[]) {
   }
   return totals
 }
-
-export function sandboxUsage(entries: SandboxInventoryEntry[]) {
-  const usage = { current: 0, running: 0, sleeping: 0, changing: 0, uncertain: 0, saved: 0, activeTasks: 0 }
-  for (const entry of entries) {
-    switch (sandboxPhaseState(entry.workspace)) {
-      case 'running':
-        usage.current++
-        usage.running++
-        break
-      case 'sleeping':
-        usage.current++
-        usage.sleeping++
-        break
-      case 'changing':
-        usage.current++
-        usage.changing++
-        break
-      case 'uncertain':
-        usage.current++
-        usage.uncertain++
-        break
-    }
-    if (entry.workspace.save_state === 'WORKSPACE_SAVE_STATE_SAVED') usage.saved++
-    const activeTasks = Number.parseInt(entry.workspace.active_tasks ?? '0', 10)
-    if (Number.isFinite(activeTasks) && activeTasks > 0) usage.activeTasks += activeTasks
-  }
-  return usage
-}

@@ -3,64 +3,49 @@ import { RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Card, PageHeader } from '../../components/Primitives'
 import { Button } from '../../components/ui/button'
-import { getWorkspace, listSessions } from '../../lib/chat-api'
-import { groupMySandboxes, type MySandboxSession } from '../../lib/my-sandboxes'
-import { sandboxPhaseState, sandboxUsage } from '../../lib/sandbox-inventory'
+import { getSandboxUsage, type SandboxInventoryEntry, type SandboxUsage } from '../../lib/chat-api'
+import { sandboxPhaseState } from '../../lib/sandbox-inventory'
 import { inventoryColumns, WorkspaceRow } from '../workspaces/WorkspaceRow'
 import { SandboxPolicyEditor } from './SandboxPolicy'
 
-const pageSize = 12
+function projectTitle(entry: SandboxInventoryEntry) {
+  if (entry.title) return entry.title
+  const id = entry.workspace.workspace_id
+  return id ? `Project ${id.slice(0, 8)}` : 'Project'
+}
 
 export default function SandboxPage() {
-  const [request, setRequest] = useState({ offset: 0 })
-  const [sessions, setSessions] = useState<MySandboxSession[]>([])
-  const [nextOffset, setNextOffset] = useState<number>()
+  const [usage, setUsage] = useState<SandboxUsage>()
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
+  const [reload, setReload] = useState(0)
 
   useEffect(() => {
     const abort = new AbortController()
-    const { signal } = abort
-    async function load() {
-      const page = await listSessions({ limit: pageSize, offset: request.offset, signal })
-      const results = await Promise.all(page.sessions.map(async (session): Promise<MySandboxSession> => {
-        try {
-          return { session, workspace: await getWorkspace(session.id, signal) }
-        } catch {
-          return { session }
-        }
-      }))
-      if (signal.aborted) return
-      setSessions(previous => request.offset ? [...previous, ...results] : results)
-      setNextOffset(page.has_more && page.sessions.length ? request.offset + page.sessions.length : undefined)
-      if (results.some(result => !result.workspace)) setFailed(true)
-    }
-    void load().catch(() => {
-      if (!signal.aborted) setFailed(true)
+    setLoading(true)
+    setFailed(false)
+    getSandboxUsage(abort.signal).then(next => {
+      if (!abort.signal.aborted) setUsage(next)
+    }).catch(() => {
+      if (!abort.signal.aborted) setFailed(true)
     }).finally(() => {
-      if (!signal.aborted) setLoading(false)
+      if (!abort.signal.aborted) setLoading(false)
     })
     return () => abort.abort()
-  }, [request])
+  }, [reload])
 
-  function loadPage(offset: number) {
-    setFailed(false)
-    setLoading(true)
-    setRequest({ offset })
-  }
-
-  const entries = groupMySandboxes(sessions)
-  const usage = sandboxUsage(entries)
+  const entries = usage?.entries ?? []
   const current = entries.filter(entry => sandboxPhaseState(entry.workspace) !== 'inactive')
-  const stats = [
-    ['Current sandboxes', usage.current],
-    ['Running', usage.running],
-    ['Sleeping', usage.sleeping],
-    ['Transitioning', usage.changing],
-    ['Need inspection', usage.uncertain],
-    ['Files saved', usage.saved],
-    ['Active tasks', usage.activeTasks],
-  ] as const
+  const counts = usage?.counts
+  const stats = counts ? [
+    ['Current sandboxes', counts.current],
+    ['Running', counts.running],
+    ['Sleeping', counts.sleeping],
+    ['Transitioning', counts.transitioning],
+    ['Need inspection', counts.needs_inspection],
+    ['Files saved', counts.files_saved],
+    ['Active tasks', counts.active_tasks],
+  ] as const : []
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-[1100px]">
@@ -68,14 +53,14 @@ export default function SandboxPage() {
         title="Sandbox"
         description="See your sandbox usage and manage your policy."
         actions={(
-          <Button variant="outline" onClick={() => loadPage(0)} disabled={loading}>
+          <Button variant="outline" onClick={() => setReload((value) => value + 1)} disabled={loading}>
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             Refresh
           </Button>
         )}
       />
 
-      {failed && <p role="alert" className="mb-3 rounded-lg border border-warn-line bg-warn-soft px-4 py-2 text-sm text-warn">Some sandbox details could not load.</p>}
+      {failed && <p role="alert" className="mb-3 rounded-lg border border-warn-line bg-warn-soft px-4 py-2 text-sm text-warn">Could not load sandbox usage or sandbox details.</p>}
 
       <Card className="mb-4 p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -87,9 +72,7 @@ export default function SandboxPage() {
             <Link to="/workspaces">Open Projects</Link>
           </Button>
         </div>
-        {loading && entries.length === 0 ? (
-          <p role="status" className="mt-3 text-sm text-ink-300">Loading sandbox usage…</p>
-        ) : (
+        {counts ? (
           <dl className="mt-4 grid grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-4 lg:grid-cols-7">
             {stats.map(([label, count]) => (
               <div key={label} className="flex flex-col">
@@ -98,8 +81,11 @@ export default function SandboxPage() {
               </div>
             ))}
           </dl>
+        ) : (
+          <p role="status" className="mt-3 text-sm text-ink-300">
+            {loading ? 'Loading sandbox usage…' : 'Sandbox usage is unavailable.'}
+          </p>
         )}
-        <p className="mt-3 text-xs text-ink-400">Totals cover the loaded chats. Load older chats to include more.</p>
       </Card>
 
       <Card className="mb-4 overflow-hidden">
@@ -113,7 +99,13 @@ export default function SandboxPage() {
               <span>Project</span><span>Status</span><span>Chats</span><span>Files</span><span>Next milestone</span><span />
             </div>
             <ul className="space-y-2 p-2 lg:space-y-0 lg:p-0">
-              {current.map(entry => <WorkspaceRow key={entry.key} entry={entry} ownerTitle={entry.title} />)}
+              {current.map((entry, index) => (
+                <WorkspaceRow
+                  key={entry.workspace.workspace_id ?? entry.sessions?.[0]?.session_id ?? String(index)}
+                  entry={entry}
+                  ownerTitle={projectTitle(entry)}
+                />
+              ))}
             </ul>
           </>
         ) : (
@@ -123,14 +115,7 @@ export default function SandboxPage() {
         )}
         {failed && (
           <div className="px-4 pb-4">
-            <Button variant="outline" onClick={() => loadPage(request.offset)}>Retry</Button>
-          </div>
-        )}
-        {nextOffset !== undefined && (
-          <div className="px-4 pb-4">
-            <Button variant="ghost" size="sm" className="-ml-2.5 px-2.5" disabled={loading} onClick={() => loadPage(nextOffset)}>
-              {loading ? 'Loading older chats…' : 'Load older chats'}
-            </Button>
+            <Button variant="outline" onClick={() => setReload((value) => value + 1)}>Retry</Button>
           </div>
         )}
       </Card>
