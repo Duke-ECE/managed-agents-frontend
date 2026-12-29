@@ -40,6 +40,17 @@ export function WorkspacePicker({ owner, value, onChange }: {
     }
   }, [query, next, loading, failed])
 
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const element = disclosure.current
+      if (element?.open && event.target instanceof Node && !element.contains(event.target)) {
+        element.open = false
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [])
+
   function load(token: string) {
     setLoading(true)
     setFailed(false)
@@ -60,7 +71,7 @@ export function WorkspacePicker({ owner, value, onChange }: {
   return (
     <details
       ref={disclosure}
-      className="max-w-full rounded-lg border border-ink-700 bg-ink-850 text-sm text-ink-100"
+      className="relative min-w-0 text-[11px]"
       onToggle={event => {
         if (event.currentTarget.open) {
           setPage(previous => previous ?? { token: '' })
@@ -68,15 +79,18 @@ export function WorkspacePicker({ owner, value, onChange }: {
         }
       }}
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 hover:bg-ink-800">
-        <Folder className="h-4 w-4 shrink-0" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">
-          {value ? `Project: ${value.label}` : 'Project: New project'}
+      <summary
+        className="flex h-7 max-w-full cursor-pointer list-none items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-2.5 text-ink-300 transition-colors hover:border-ink-500 hover:text-ink-100"
+        title={value ? `Project: ${value.label}` : 'New project'}
+      >
+        <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 max-w-[160px] truncate">
+          {value ? value.label : 'New project'}
         </span>
-        <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       </summary>
       <div
-        className="space-y-2 border-t border-ink-700 p-2"
+        className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[85vw] space-y-2 rounded-xl border border-ink-700 bg-ink-900 p-2 text-[12px] shadow-float"
         onKeyDown={event => {
           if (event.key === 'Escape' && disclosure.current) {
             disclosure.current.open = false

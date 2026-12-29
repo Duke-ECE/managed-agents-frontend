@@ -80,12 +80,13 @@ export default function ChatSidebar({
   }
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col overflow-hidden rounded-xl border border-ink-800 bg-ink-900/80 shadow-card backdrop-blur-sm">
+    <aside className="flex h-full w-64 max-w-[85vw] shrink-0 flex-col overflow-hidden border-r border-ink-800 bg-ink-900">
       <div className="space-y-2 p-3">
         <Button
           type="button"
+          variant="outline"
           onClick={onNew}
-          className="w-full"
+          className="w-full justify-start"
         >
           <MessageSquarePlus className="h-3.5 w-3.5" /> New chat
         </Button>

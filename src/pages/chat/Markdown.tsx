@@ -8,7 +8,7 @@ import remarkGfm from 'remark-gfm'
  */
 export default function Markdown({ text }: { text: string }) {
   return (
-    <div className="text-[13px] leading-relaxed text-ink-200">
+    <div className="text-[14px] leading-relaxed text-ink-200">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{

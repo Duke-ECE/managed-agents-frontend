@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import {
-  AlertTriangle, Bot, Boxes, ChevronDown, CircleCheck, CircleX, Loader2, MessageSquare,
+  AlertTriangle, Bot, Boxes, ChevronDown, CircleCheck, CircleX, Loader2,
   PanelLeftOpen, SendHorizontal, Square, SquareTerminal,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { NativeSelect } from '../../components/ui/native-select'
-import { PageHeader } from '../../components/Primitives'
 import { cn } from '../../utils/format'
 import ChatSidebar from './ChatSidebar'
 import Markdown from './Markdown'
@@ -42,7 +41,24 @@ import {
 
 const SESSIONS_PAGE_SIZE = 50
 const HISTORY_PAGE_SIZE = 50
+const LAST_AGENT_KEY = 'managed-agents-last-agent'
 const workspaceSharing = import.meta.env.VITE_WORKSPACE_SHARING === '1'
+
+function rememberedAgentId(): string {
+  try {
+    return localStorage.getItem(LAST_AGENT_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function rememberAgentId(id: string) {
+  try {
+    localStorage.setItem(LAST_AGENT_KEY, id)
+  } catch {
+    // Agent preference is optional when storage is unavailable.
+  }
+}
 
 interface ToolEventItem {
   kind: 'tool_call' | 'tool_result'
@@ -53,7 +69,7 @@ interface ChatMessage {
   id: number
   /** durable transcript seq; undefined for live, not-yet-saved turns */
   seq?: number
-  role: 'user' | 'assistant' | 'system' | 'tool'
+  role: 'user' | 'assistant' | 'tool'
   text: string
   tools: ToolEventItem[]
   done: boolean
@@ -114,24 +130,9 @@ function transcriptToMessages(turns: TranscriptMessage[], nextId: () => number):
       msgs = appendToolEvent(msgs, { kind: turn.role, data }, nextId, turn.seq)
       continue
     }
-    if (turn.role === 'system') {
-      flushAssistant()
-      msgs.push({
-        id: nextId(),
-        seq: turn.seq,
-        role: 'system',
-        text: turnText(turn.content_json),
-        tools: [],
-        done: true,
-        error: null,
-        usage: null,
-        partial: false,
-      })
-      continue
-    }
-    // config turns are session metadata (the redacted LLM base_url/model
-    // triple), not chat content — skip them like any other non-chat role.
-    if (turn.role === 'config') continue
+    // System prompts and config turns are session metadata (the persisted
+    // prompt and the redacted LLM triple), not chat content — skip both.
+    if (turn.role === 'system' || turn.role === 'config') continue
     if (turn.role !== 'user' && turn.role !== 'assistant') continue
     if (turn.role === 'user') flushAssistant()
     const message: ChatMessage = {
@@ -219,7 +220,7 @@ function ToolActivity({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStart
     ? String(failed ? payload?.error ?? 'Tool failed' : payload?.output ?? '')
     : msg.done ? 'No saved result' : startingSandbox ? 'Starting sandbox…' : 'Running…'
   return (
-    <details className="group max-w-[720px] text-[12px]">
+    <details className="group max-w-[800px] text-[12px]">
       <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-md px-2 py-1 text-ink-400 hover:bg-ink-850 marker:hidden">
         <SquareTerminal className="h-4 w-4 shrink-0 text-ink-500" aria-hidden="true" />
         <span className="shrink-0 font-medium text-ink-300">{name}</span>
@@ -245,26 +246,12 @@ function ToolActivity({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStart
 
 function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStarting: boolean }) {
   if (msg.role === 'tool') return <ToolActivity msg={msg} sandboxStarting={sandboxStarting} />
-  if (msg.role === 'system') {
-    // System-prompt record: a centered muted notice, not a chat bubble. Long
-    // prompts truncate to one line; the full text is in the tooltip.
-    return (
-      <div className="flex justify-center">
-        <p
-          className="max-w-[85%] truncate rounded-full border border-ink-700 bg-ink-850 px-3 py-1 text-[11px] text-ink-500"
-          title={msg.text}
-        >
-          System prompt: {msg.text}
-        </p>
-      </div>
-    )
-  }
 
   if (msg.role === 'user') {
     return (
       <div className="flex justify-end">
         <div className="max-w-[82%] rounded-2xl bg-accent/15 px-4 py-3">
-          <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink-100">{msg.text}</p>
+          <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ink-100">{msg.text}</p>
         </div>
       </div>
     )
@@ -273,7 +260,7 @@ function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStar
   if (!msg.text && msg.done && !msg.error && !msg.partial && !msg.usage) return null
 
   return (
-    <div className="max-w-[720px] py-1">
+    <div className="max-w-[800px] py-1">
       <div className="text-ink-100">
         {msg.text && <Markdown text={msg.text} />}
         {!msg.text && !msg.done && !msg.error && (
@@ -311,6 +298,7 @@ export default function ChatPage() {
   const { id: routeId = null } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const location = useLocation()
+  const { setHeaderTitle } = useOutletContext<{ setHeaderTitle: (title: string | null) => void }>()
 
   // /api/me capability flags. null = unknown (fetch failed or in flight) —
   // degrade gracefully and let the backend be the gate.
@@ -337,7 +325,9 @@ export default function ChatPage() {
   const [sessionsHasMore, setSessionsHasMore] = useState(false)
   const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false)
   const [titles, setTitles] = useState<Record<string, string>>({})
-  const sessionTitle = routeId ? titles[routeId] || sessions?.find(session => session.id === routeId)?.title || '' : ''
+  const sessionTitle = routeId
+    ? (sessions?.find(session => session.id === routeId)?.title || titles[routeId] || '')
+    : ''
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [hasMoreHistory, setHasMoreHistory] = useState(false)
@@ -347,6 +337,10 @@ export default function ChatPage() {
   const [sessionEnded, setSessionEnded] = useState(false)
   const [sessionMissing, setSessionMissing] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setHeaderTitle(newProjectDraft ? 'New project' : routeId ? (sessionTitle || 'Chat') : 'New chat')
+  }, [newProjectDraft, routeId, sessionTitle, setHeaderTitle])
 
   const abortRef = useRef<AbortController | null>(null)
   const nextMsgId = useRef(1)
@@ -448,11 +442,14 @@ export default function ChatPage() {
   useEffect(() => {
     if (routeId || defaultAgentPickedRef.current || !agents || !me) return
     defaultAgentPickedRef.current = true
-    const pick = me.can_use_platform_llm
-      ? agents.find((a) => a.id === PLATFORM_AGENT_ID) ?? agents.find((a) => isPlatform(a))
-      : agents.find((a) => !isPlatform(a) && a.llm_mode !== 'platform_default')
+    const usable = (agent: AgentTemplate) => !(platformBlocked && agent.llm_mode === 'platform_default')
+    const remembered = rememberedAgentId()
+    const pick = (remembered ? agents.find((agent) => agent.id === remembered && usable(agent)) : undefined)
+      ?? (me.can_use_platform_llm
+        ? agents.find((agent) => agent.id === PLATFORM_AGENT_ID) ?? agents.find((agent) => isPlatform(agent))
+        : agents.find((agent) => !isPlatform(agent) && agent.llm_mode !== 'platform_default'))
     if (pick) setSelectedAgentId(pick.id)
-  }, [routeId, agents, me])
+  }, [routeId, agents, me, platformBlocked])
 
   // Resolve the open session's template to a name. A deleted template (or
   // one missing from the list) simply shows no badge.
@@ -462,6 +459,14 @@ export default function ChatPage() {
   const activeAgentName = sessionAgentId
     ? agents?.find((a) => a.id === sessionAgentId)?.name
     : undefined
+
+  useEffect(() => {
+    if (!routeId || !sessionAgentId) return
+    rememberAgentId(sessionAgentId)
+    const selectable = agents?.some((agent) =>
+      agent.id === sessionAgentId && !(platformBlocked && agent.llm_mode === 'platform_default'))
+    if (selectable) setSelectedAgentId(sessionAgentId)
+  }, [routeId, sessionAgentId, agents, platformBlocked])
 
   // A fresh chat needs a selectable template: platform_default options are
   // gated on platform-LLM access (they would 403 on send). The list loaded
@@ -850,10 +855,10 @@ export default function ChatPage() {
     : sessionMissing
       ? 'This chat is unavailable'
       : noUsableAgent
-        ? 'No usable agent — create one with your own API key on the Agents page'
+        ? 'Create an agent to start chatting'
         : ready
           ? 'Message… (Enter to send, Shift+Enter for newline)'
-          : 'Select an agent above to start chatting'
+          : 'Choose an agent to start chatting'
 
   // Keep consecutive tool calls together while preserving the normal space
   // around user messages and the final assistant reply.
@@ -864,8 +869,69 @@ export default function ChatPage() {
     return groups
   }, [])
 
+  const agentsLoadingChip = agents === null ? (
+    <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-2.5 text-[11px] text-ink-400">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      Agents…
+    </span>
+  ) : null
+
+  const agentControl = routeId ? (
+    activeAgentName ? (
+      <span
+        title="Agent and model are fixed for this chat"
+        className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-2.5 text-[11px] text-ink-300"
+      >
+        <Bot className="h-3.5 w-3.5 shrink-0 text-vio" aria-hidden="true" />
+        <span className="max-w-[180px] truncate">{activeAgentName}</span>
+      </span>
+    ) : agentsLoadingChip
+  ) : agents === null ? agentsLoadingChip : agents.length > 0 ? (
+    <label className="relative inline-flex h-7 min-w-0 items-center rounded-full border border-ink-700 bg-ink-850 pl-7 pr-1 transition-colors focus-within:border-accent hover:border-ink-500">
+      <Bot className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-vio" aria-hidden="true" />
+      <NativeSelect
+        value={selectedAgentId}
+        onChange={(e) => {
+          setSelectedAgentId(e.target.value)
+          rememberAgentId(e.target.value)
+        }}
+        aria-label="Agent for the new chat"
+        className="h-7 max-w-[220px] border-0 bg-transparent pl-0 pr-6 text-[11px] text-ink-200 focus:border-0"
+      >
+        <option value="" disabled>Select an agent…</option>
+        {agents.map((a) => {
+          // platform_default templates need platform-LLM access;
+          // without it they would 403 on send — disable them.
+          const gated = platformBlocked && a.llm_mode === 'platform_default'
+          const label =
+            a.name +
+            (isPlatform(a) ? ' (built-in)' : '') +
+            (gated ? ' — use a custom key or ask an admin' : '')
+          return (
+            <option key={a.id} value={a.id} disabled={gated}>
+              {label}
+            </option>
+          )
+        })}
+      </NativeSelect>
+    </label>
+  ) : null
+
+  const projectControl = !routeId && workspaceSharing && !newProjectDraft ? (
+    <WorkspacePicker
+      key={`${location.key}:${workspaceOwner}`}
+      owner={workspaceOwner}
+      value={selectedWorkspace}
+      onChange={choice => setDraftWorkspace({ key: location.key, choice })}
+    />
+  ) : import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' && routeId ? (
+    <WorkspaceStatus key={routeId} sessionId={routeId} onNewChat={workspaceSharing ? newChatInWorkspace : undefined} />
+  ) : null
+
+  const composerContext: ReactNode = agentControl || projectControl ? <>{agentControl}{projectControl}</> : undefined
+
   return (
-    <div className="relative flex h-full gap-6">
+    <div className="relative flex h-full">
       {mobileSessionsOpen && (
         <button
           aria-label="Close chat list"
@@ -894,85 +960,17 @@ export default function ChatPage() {
         />
       </div>
 
-      <div className="mx-auto flex w-full min-w-0 max-w-[860px] flex-1 flex-col">
-        <PageHeader
-          title={newProjectDraft ? 'New project' : routeId ? 'Chat' : 'New chat'}
-          description={newProjectDraft ? 'Choose an agent and send your first message to create the project.' : undefined}
-          actions={
-            <>
-              <button
-                type="button"
-                aria-label="Open chat list"
-                onClick={() => setMobileSessionsOpen(true)}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-ink-700 bg-ink-850 text-ink-200 lg:hidden"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-              {/* Agent picker — new chats only; the template then governs the
-                  session's LLM, system prompt, and tools. */}
-              {!routeId && agents !== null && agents.length > 0 && (
-                <NativeSelect
-                  value={selectedAgentId}
-                  onChange={(e) => setSelectedAgentId(e.target.value)}
-                  aria-label="Agent for the new chat"
-                  className="h-8 max-w-full rounded-lg border border-ink-700 bg-ink-850 px-2 text-[12px] text-ink-100 transition-colors focus:border-accent focus:outline-none"
-                >
-                  <option value="" disabled>Select an agent…</option>
-                  {agents.map((a) => {
-                    // platform_default templates need platform-LLM access;
-                    // without it they would 403 on send — disable them.
-                    const gated = platformBlocked && a.llm_mode === 'platform_default'
-                    const label =
-                      a.name +
-                      (isPlatform(a) ? ' (built-in)' : '') +
-                      (gated ? ' — use a custom key or ask an admin' : '')
-                    return (
-                      <option key={a.id} value={a.id} disabled={gated}>
-                        {label}
-                      </option>
-                    )
-                  })}
-                </NativeSelect>
-              )}
-              {noUsableAgent && (
-                <p className="flex items-center gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-3 py-1.5 text-[12px] text-warn">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    No usable agent —{' '}
-                    <Link
-                      to="/agents"
-                      className="font-semibold underline underline-offset-2 transition-colors hover:text-ink-100"
-                    >
-                      create one with your own API key on the Agents page
-                    </Link>
-                  </span>
-                </p>
-              )}
-              {routeId && activeAgentName && (
-                <span className="flex items-center gap-1.5 rounded-full border border-vio-line bg-vio-soft px-2.5 py-1 text-[11px] font-medium text-vio">
-                  <Bot className="h-3 w-3" />
-                  {activeAgentName}
-                </span>
-              )}
-            </>
-          }
-        />
-        {!routeId && workspaceSharing && !newProjectDraft && (
-          <div className="mb-3">
-            <WorkspacePicker
-              key={`${location.key}:${workspaceOwner}`}
-              owner={workspaceOwner}
-              value={selectedWorkspace}
-              onChange={choice => setDraftWorkspace({ key: location.key, choice })}
-            />
-            {!selectedWorkspace && <p className="mt-2 text-xs text-ink-300">Sending your first message creates a project.</p>}
-          </div>
-        )}
+      <div className="flex w-full min-w-0 max-w-[1040px] flex-1 flex-col px-4 pb-4 pt-3 sm:px-6 lg:px-8">
+        <button
+          type="button"
+          aria-label="Open chat list"
+          onClick={() => setMobileSessionsOpen(true)}
+          className="mb-2 flex h-8 items-center gap-1.5 self-start rounded-lg border border-ink-700 px-2.5 text-[12px] text-ink-300 transition-colors hover:bg-ink-500/[0.07] lg:hidden"
+        >
+          <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+          Chats
+        </button>
         {endError && <p role="alert" className="mb-3 text-sm text-warn">{endError}</p>}
-
-        {import.meta.env.VITE_WORKSPACE_LIFECYCLE === '1' && routeId && (
-          <WorkspaceStatus key={routeId} sessionId={routeId} onNewChat={workspaceSharing ? newChatInWorkspace : undefined} />
-        )}
 
         {sessionEnded && (
           <div className="mb-4 flex items-center gap-3 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-[13px] text-warn animate-fade-in">
@@ -1016,9 +1014,9 @@ export default function ChatPage() {
           </div>
         )}
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-ink-900">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {/* Messages */}
-          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-6 md:px-8">
+          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto py-2 pr-1">
             {hasMoreHistory && !historyLoading && (
               <div className="flex justify-center">
                 <button
@@ -1038,17 +1036,18 @@ export default function ChatPage() {
               </div>
             )}
             {!historyLoading && messages.length === 0 && !sessionMissing && !historyError && !sessionEnded && (
-              <div className="flex h-full flex-col items-center justify-center text-center">
-                <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-ink-700 bg-ink-850 text-ink-400">
-                  <MessageSquare className="h-5 w-5" />
-                </div>
-                <h3 className="font-display text-[15px] font-semibold text-ink-100">No messages yet</h3>
+              <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                <h3 className="font-display text-[15px] font-semibold text-ink-100">
+                  {newProjectDraft ? 'Start a new project' : 'Start a new chat'}
+                </h3>
                 <p className="mt-1 max-w-sm text-[13px] text-ink-400">
-                  {ready
-                    ? 'Send a message to start a session — one is created lazily on your first message.'
-                    : noUsableAgent
-                      ? 'Create an agent with your own API key on the Agents page to start chatting.'
-                      : 'Select an agent above to start chatting.'}
+                  {newProjectDraft
+                    ? 'Choose an agent and send your first message to create the project.'
+                    : ready
+                      ? 'Send a message below to start the conversation.'
+                      : noUsableAgent
+                        ? 'Create an agent with your own API key on the Agents page to start chatting.'
+                        : 'Choose an agent below to start chatting.'}
                 </p>
               </div>
             )}
@@ -1060,8 +1059,30 @@ export default function ChatPage() {
             <div ref={bottomRef} />
           </div>
 
+          {noUsableAgent && (
+            <p className="mb-2 flex items-center gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-3 py-1.5 text-[12px] text-warn">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                No usable agent —{' '}
+                <Link
+                  to="/agents"
+                  className="font-semibold underline underline-offset-2 transition-colors hover:text-ink-100"
+                >
+                  create one with your own API key on the Agents page
+                </Link>
+              </span>
+            </p>
+          )}
+
           {/* Composer */}
-          <Composer ready={ready && !blocked} streaming={streaming} placeholder={placeholder} onSend={send} onStop={stop} />
+          <Composer
+            ready={ready && !blocked}
+            streaming={streaming}
+            placeholder={placeholder}
+            onSend={send}
+            onStop={stop}
+            context={composerContext}
+          />
         </div>
       </div>
     </div>
@@ -1074,12 +1095,14 @@ function Composer({
   placeholder,
   onSend,
   onStop,
+  context,
 }: {
   ready: boolean
   streaming: boolean
   placeholder: string
   onSend: (content: string) => void
   onStop: () => void
+  context?: ReactNode
 }) {
   const [input, setInput] = useState('')
 
@@ -1090,32 +1113,52 @@ function Composer({
   }
 
   return (
-    <div className="flex items-end gap-3 border-t border-ink-800 p-4">
-      <textarea
-        rows={2}
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault()
-            submit()
-          }
-        }}
-        placeholder={placeholder}
-        disabled={!ready}
-        className="flex-1 resize-none rounded-lg border border-ink-700 bg-ink-850 px-3 py-2 text-[13px] leading-relaxed text-ink-100 placeholder:text-ink-500 transition-colors focus:border-accent focus:outline-none disabled:opacity-50"
-      />
-      {streaming ? (
-        <Button variant="outline" onClick={onStop}>
-          <Square className="h-3.5 w-3.5" />
-          Stop
-        </Button>
-      ) : (
-        <Button onClick={submit} disabled={!ready || !input.trim()}>
-          <SendHorizontal className="h-3.5 w-3.5" />
-          Send
-        </Button>
-      )}
+    <div className="pt-3">
+      <div className="rounded-2xl border border-ink-700 bg-ink-900 px-3 pb-2.5 pt-3 transition-colors focus-within:border-accent">
+        <textarea
+          rows={2}
+          value={input}
+          aria-label="Message"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              submit()
+            }
+          }}
+          placeholder={placeholder}
+          disabled={!ready}
+          className="w-full resize-none border-0 bg-transparent px-1 text-[14px] leading-relaxed text-ink-100 placeholder:text-ink-500 focus:outline-none disabled:opacity-50"
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {context}
+          <div className="ml-auto flex items-center gap-2">
+            {streaming ? (
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={onStop}
+                aria-label="Stop"
+                title="Stop"
+                className="rounded-full"
+              >
+                <Square className="h-3.5 w-3.5" />
+              </Button>
+            ) : (
+              <Button
+                size="icon"
+                onClick={submit}
+                disabled={!ready || !input.trim()}
+                aria-label="Send"
+                title="Send (Enter)"
+                className="rounded-full"
+              >
+                <SendHorizontal className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

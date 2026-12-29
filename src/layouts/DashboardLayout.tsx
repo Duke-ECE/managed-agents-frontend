@@ -70,11 +70,12 @@ function initialSidebarWidth(): number {
  * The sidebar — docked on the left when open, tucked fully off-screen when
  * closed. One click on the top-left toggle switches between the two.
  */
-function Sidebar({ open, isAdmin, width, resizing, onWidthChange, onResizeStateChange, onNavigate }: {
+function Sidebar({ open, isAdmin, width, resizing, resizable, onWidthChange, onResizeStateChange, onNavigate }: {
   open: boolean
   isAdmin: boolean
   width: number
   resizing: boolean
+  resizable: boolean
   onWidthChange: (width: number) => void
   onResizeStateChange: (resizing: boolean) => void
   onNavigate: () => void
@@ -232,7 +233,7 @@ function Sidebar({ open, isAdmin, width, resizing, onWidthChange, onResizeStateC
           </button>
         </div>
       </div>
-      {open && (
+      {open && resizable && (
         <div
           role="separator"
           aria-label="Resize or toggle sidebar"
@@ -277,17 +278,19 @@ function Sidebar({ open, isAdmin, width, resizing, onWidthChange, onResizeStateC
 }
 
 function Header({
-  theme, onSelectTheme, open, onToggleSidebar,
+  theme, onSelectTheme, open, onToggleSidebar, titleOverride,
 }: {
   theme: Theme
   onSelectTheme: (theme: Theme) => void
   open: boolean
   onToggleSidebar: () => void
+  titleOverride?: string | null
 }) {
   const { pathname } = useLocation()
   const segments = pathname.split('/').filter(Boolean)
   const section = breadcrumbMap[segments[0] ?? ''] ?? 'Chat'
   const isDetail = segments.length > 1
+  const title = titleOverride ?? section
 
   return (
     <header className="flex h-16 shrink-0 items-center gap-3 border-b border-ink-800/70 px-4 sm:px-6">
@@ -306,8 +309,8 @@ function Header({
       </button>
 
       <div className="flex min-w-0 items-center gap-2 text-[13px]">
-        <span className="font-display text-[15px] font-semibold tracking-tight text-ink-50">{section}</span>
-        {isDetail && (
+        <span className="truncate font-display text-[15px] font-semibold tracking-tight text-ink-50" title={titleOverride ?? undefined}>{title}</span>
+        {!titleOverride && isDetail && (
           <>
             <span className="text-ink-500">/</span>
             <span className="truncate font-mono text-[12px] text-ink-300">{segments[1]}</span>
@@ -336,9 +339,13 @@ function Header({
 }
 
 export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme; onSelectTheme: (theme: Theme) => void }) {
+  const { pathname } = useLocation()
+  const isChatRoute = pathname.startsWith('/chat')
   const [open, setOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches)
   const [sidebarWidth, setSidebarWidth] = useState(initialSidebarWidth)
   const [resizing, setResizing] = useState(false)
+  const [headerTitle, setHeaderTitle] = useState<string | null>(null)
+  const effectiveSidebarWidth = isChatRoute ? COMPACT_SIDEBAR_WIDTH : sidebarWidth
   // The nav item is cosmetic — the backend's /api/admin/* routes are the gate.
   // A failed /api/me (network) just hides the item.
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null)
@@ -346,6 +353,10 @@ export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme
   useEffect(() => {
     try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth)) } catch { /* ignore */ }
   }, [sidebarWidth])
+
+  useEffect(() => {
+    if (!isChatRoute) setHeaderTitle(null)
+  }, [isChatRoute])
 
   useEffect(() => {
     let cancelled = false
@@ -356,17 +367,23 @@ export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme
   }, [])
 
   return (
-    <div className="app-canvas min-h-screen" style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
+    <div className="app-canvas min-h-screen" style={{ '--sidebar-width': `${effectiveSidebarWidth}px` } as CSSProperties}>
       {open && <button aria-label="Close navigation" className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm md:hidden" onClick={() => setOpen(false)} />}
-      <Sidebar open={open} isAdmin={isAdmin === true} width={sidebarWidth} resizing={resizing} onWidthChange={setSidebarWidth} onResizeStateChange={setResizing} onNavigate={() => setOpen(false)} />
+      <Sidebar open={open} isAdmin={isAdmin === true} width={effectiveSidebarWidth} resizing={resizing} resizable={!isChatRoute} onWidthChange={setSidebarWidth} onResizeStateChange={setResizing} onNavigate={() => setOpen(false)} />
 
       {/* Foreground: the floating, rounded content panel */}
       <div className={cn(resizing ? 'transition-none' : 'transition-[padding] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]', open ? 'md:pl-[var(--sidebar-width)]' : 'pl-0')}>
         <div className="md:p-1">
-          <div className="flex h-dvh flex-col overflow-hidden bg-panel shadow-panel md:h-[calc(100dvh-0.5rem)] md:rounded-2xl">
-            <Header theme={theme} onSelectTheme={onSelectTheme} open={open} onToggleSidebar={() => setOpen(o => !o)} />
+          <div className={cn(
+            'flex h-dvh flex-col overflow-hidden shadow-panel md:h-[calc(100dvh-0.5rem)] md:rounded-2xl',
+            isChatRoute ? 'bg-ink-900' : 'bg-panel',
+          )}>
+            <Header theme={theme} onSelectTheme={onSelectTheme} open={open} onToggleSidebar={() => setOpen(o => !o)} titleOverride={isChatRoute ? headerTitle : null} />
             <main className="relative flex-1 overflow-hidden">
-              <div className="relative h-full overflow-y-auto bg-panel px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+              <div className={cn(
+                'relative h-full',
+                isChatRoute ? 'overflow-hidden bg-ink-900' : 'overflow-y-auto bg-panel px-4 py-6 sm:px-6 lg:px-8 lg:py-8',
+              )}>
                 <Suspense
                   fallback={
                     <div className="flex h-full items-center justify-center">
@@ -374,7 +391,7 @@ export default function DashboardLayout({ theme, onSelectTheme }: { theme: Theme
                     </div>
                   }
                 >
-                  <Outlet />
+                  <Outlet context={{ setHeaderTitle }} />
                 </Suspense>
               </div>
             </main>
