@@ -7,7 +7,7 @@ import { cn } from '../../utils/format'
 import { getTranscript, type AgentTemplate, type SessionRecord } from '../../lib/chat-api'
 import {
   extractRecordedSessionContext, type RecordedExtraContext, type RecordedSessionContext,
-  type RecordedSystemPrompt,
+  type RecordedSystemPrompt, type RecordedToolDefinition, instructionStatusLabel, toolParametersText,
 } from '../../lib/session-context'
 import type { SessionProject } from '../../lib/session-projects'
 
@@ -32,6 +32,31 @@ function ContextPromptRow({ label, source, content }: {
       <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-ink-800 px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-200">
         {content}
       </pre>
+    </details>
+  )
+}
+
+function ToolDefinitionRow({ tool }: { tool: RecordedToolDefinition }) {
+  return (
+    <details className="group rounded-lg border border-ink-800 bg-ink-850/40">
+      <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] text-ink-200 hover:bg-ink-500/[0.05]">
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-500 transition-transform group-open:rotate-90" aria-hidden="true" />
+        <span className="font-mono text-[11px] font-medium text-accent-fg">{tool.name}</span>
+        {tool.description && (
+          <span className="min-w-0 truncate text-[11px] text-ink-400">{tool.description}</span>
+        )}
+      </summary>
+      <div className="space-y-2 border-t border-ink-800 px-3 py-2">
+        {tool.description && (
+          <p className="text-[11px] leading-relaxed text-ink-300">{tool.description}</p>
+        )}
+        <div>
+          <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-ink-500">Parameters</p>
+          <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-ink-800 bg-ink-900/60 px-2.5 py-2 font-mono text-[10px] leading-relaxed text-ink-300">
+            {toolParametersText(tool.parameters)}
+          </pre>
+        </div>
+      </div>
     </details>
   )
 }
@@ -114,6 +139,10 @@ export default function SessionContext({
   const latestRecordedPrompt = recordedPrompts[recordedPrompts.length - 1]?.content.trim()
   const currentDiffers = Boolean(latestRecordedPrompt && currentPrompt && latestRecordedPrompt !== currentPrompt)
   const extraContext: RecordedExtraContext[] = recorded?.extraContext ?? []
+  const recordedToolDefinitions = recorded?.toolDefinitions ?? []
+  const instructionEntries = extraContext.filter((entry) => entry.status !== undefined)
+  const otherExtraContext = extraContext.filter((entry) => entry.status === undefined)
+  const toolRows: RecordedToolDefinition[] = recordedToolDefinitions
   const projectValue = project?.title ?? (
     projectsState === 'loading'
       ? 'Loading projects…'
@@ -171,7 +200,16 @@ export default function SessionContext({
               </>
             )}
             <dt className="text-ink-400">Tools</dt>
-            <dd className="min-w-0 break-words text-ink-200">{tools}</dd>
+            <dd className="min-w-0 break-words text-ink-200">
+              {toolRows.length > 0
+                ? toolRows.map((tool) => tool.name).join(', ')
+                : tools}
+              {toolRows.length > 0 && (
+                <span className="mt-0.5 block text-[10px] text-ink-500">
+                  Model-facing definitions recorded in the transcript
+                </span>
+              )}
+            </dd>
             <dt className="flex items-center gap-1.5 text-ink-400"><Folder className="h-3.5 w-3.5" aria-hidden="true" />Project</dt>
             <dd className="min-w-0 break-words text-ink-100">
               {projectValue}
@@ -234,11 +272,63 @@ export default function SessionContext({
             )}
           </div>
 
-          {extraContext.length > 0 && (
+          <div className="border-t border-ink-800 pt-3">
+            <p className="mb-1.5 flex flex-wrap items-center gap-2 text-[12px] font-medium text-ink-200">
+              Workspace instructions
+              {instructionEntries.length > 0 && (
+                <span className="text-[10px] font-normal text-ink-500">recorded in session transcript</span>
+              )}
+            </p>
+            {contextLoading && instructionEntries.length === 0 ? (
+              <p role="status" className="text-[12px] text-ink-400">Loading workspace instructions…</p>
+            ) : instructionEntries.length > 0 ? (
+              <div className="space-y-1.5">
+                {instructionEntries.map((entry, index) => (
+                  entry.content ? (
+                    <ContextPromptRow
+                      key={`${entry.createdAt ?? 'instruction'}-${index}`}
+                      label={`${entry.label} — ${instructionStatusLabel(entry.status)}`}
+                      source={entry.createdAt ? formatDate(entry.createdAt) : undefined}
+                      content={entry.content}
+                    />
+                  ) : (
+                    <p key={`${entry.createdAt ?? 'instruction'}-${index}`} className="rounded-lg border border-ink-800 bg-ink-850/40 px-2.5 py-2 text-[11px] text-ink-400">
+                      <span className="font-medium text-ink-200">{entry.label}</span>
+                      {' — '}
+                      {instructionStatusLabel(entry.status)}
+                      {entry.observedBytes !== undefined && entry.observedBytes > 0 && ` (${entry.observedBytes} bytes)`}
+                    </p>
+                  )
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] leading-relaxed text-ink-500">
+                No workspace instruction file (such as AGENTS.md) is recorded for this session.
+              </p>
+            )}
+          </div>
+
+          {recordedToolDefinitions.length > 0 && (
+            <div className="border-t border-ink-800 pt-3">
+              <p className="mb-1.5 flex flex-wrap items-center gap-2 text-[12px] font-medium text-ink-200">
+                Tool definitions
+                <span className="text-[10px] font-normal text-ink-500">
+                  {recordedToolDefinitions.length} recorded for the model
+                </span>
+              </p>
+              <div className="space-y-1.5">
+                {recordedToolDefinitions.map((tool) => (
+                  <ToolDefinitionRow key={tool.name} tool={tool} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {otherExtraContext.length > 0 && (
             <div className="border-t border-ink-800 pt-3">
               <p className="mb-1.5 text-[12px] font-medium text-ink-200">Additional injected context</p>
               <div className="space-y-1.5">
-                {extraContext.map((entry, index) => (
+                {otherExtraContext.map((entry, index) => (
                   <ContextPromptRow
                     key={`${entry.createdAt ?? 'context'}-${index}`}
                     label={entry.label}
@@ -248,11 +338,6 @@ export default function SessionContext({
                 ))}
               </div>
             </div>
-          )}
-          {!contextLoading && !contextError && extraContext.length === 0 && (
-            <p className="text-[11px] leading-relaxed text-ink-500">
-              No additional workspace instruction files (such as AGENTS.md) are recorded for this session.
-            </p>
           )}
         </div>
       </DialogContent>

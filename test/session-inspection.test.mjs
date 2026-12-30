@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { extractRecordedSessionContext } from '../src/lib/session-context.ts'
+import { extractRecordedSessionContext, instructionStatusLabel, toolParametersText } from '../src/lib/session-context.ts'
 import { trajectoryFromTranscript } from '../src/lib/session-trajectory.ts'
 
 const T0 = '2026-12-29T10:00:00.000Z'
@@ -26,6 +26,37 @@ test('recorded context preserves system prompts, redacts config keys, and reads 
   assert.deepEqual(context.extraContext.map(entry => entry.label), ['AGENTS.md', 'Instructions'])
   assert.equal(context.extraContext[0].content, 'workspace rules')
   assert.ok(!JSON.stringify(context).includes('secret-key'))
+})
+
+test('recorded context reads tool definitions and workspace instruction state', () => {
+  const context = extractRecordedSessionContext([
+    { seq: 1, role: 'tools', content_json: JSON.stringify({ tools: [
+      { name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
+      { name: 'read', description: 'Read a file', parameters: { type: 'object' } },
+    ] }), created_at: T0 },
+    { seq: 2, role: 'instructions', content_json: JSON.stringify({
+      label: 'AGENTS.md', source: '/workspace/AGENTS.md', status: 'included',
+      content: 'Follow the rules.', digest: 'abc', maxBytes: 1024, observedBytes: 17,
+    }), created_at: T0 },
+    { seq: 3, role: 'instructions', content_json: JSON.stringify({
+      label: 'AGENTS.md', source: '/workspace/AGENTS.md', status: 'missing', content: '', maxBytes: 1024, observedBytes: 0,
+    }), created_at: T1 },
+    { seq: 4, role: 'tools', content_json: JSON.stringify({ tools: [
+      { name: 'bash', description: 'Run a command (updated)', parameters: { type: 'object' } },
+    ] }), created_at: T2 },
+  ])
+  assert.deepEqual(context.toolDefinitions.map(tool => [tool.name, tool.description, tool.createdAt]), [
+    ['bash', 'Run a command (updated)', T2],
+  ])
+  assert.deepEqual(context.extraContext.map(entry => [entry.label, entry.status, entry.content]), [
+    ['AGENTS.md', 'included', 'Follow the rules.'],
+    ['AGENTS.md', 'missing', ''],
+  ])
+  assert.equal(context.extraContext[0].observedBytes, 17)
+  assert.equal(instructionStatusLabel('included'), 'Injected')
+  assert.equal(instructionStatusLabel('truncated'), 'Injected (truncated)')
+  assert.equal(instructionStatusLabel('missing'), 'Not found')
+  assert.match(toolParametersText({ type: 'object' }), /"type": "object"/)
 })
 
 test('trajectory groups turns with tool steps and measured durations', () => {
