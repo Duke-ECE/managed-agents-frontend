@@ -1278,6 +1278,7 @@ function Composer({
           rows={2}
           value={input}
           aria-label="Message"
+          data-focus-ring="container"
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {

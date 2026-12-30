@@ -182,6 +182,11 @@ body {
   outline-offset: 2px;
 }
 
+/* The composer draws the focus state on its outer card. */
+:where(input, textarea)[data-focus-ring="container"]:focus-visible {
+  outline: none;
+}
+
 .sidebar-resize-handle:focus-visible { outline: none; }
 
 :where(input, textarea, select) { accent-color: var(--color-accent); }
