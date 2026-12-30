@@ -3,6 +3,7 @@ import {
   computeTurnTimings, toolStepView, transcriptToMessages,
   type ChatMessage, type ToolStepState,
 } from './chat-timeline.ts'
+import type { InjectedContextSnapshot } from './session-context.ts'
 
 export interface TrajectoryToolStep {
   id: number
@@ -18,6 +19,8 @@ export interface TrajectoryTurn {
   tools: TrajectoryToolStep[]
   /** Completed turn duration in ms when timestamps make it measurable. */
   durationMs?: number
+  /** Cumulative injected context in effect for this turn. */
+  context?: InjectedContextSnapshot
 }
 
 /** Group the converted conversation into user turns while keeping tool steps
@@ -40,7 +43,7 @@ export function buildTrajectory(messages: ChatMessage[]): TrajectoryTurn[] {
   for (const message of messages) {
     if (message.role === 'user') {
       finalize()
-      current = { tools: [], user: message }
+      current = { tools: [], user: message, ...(message.context ? { context: message.context } : {}) }
       groupStarts = []
       previousRole = message.role
       continue

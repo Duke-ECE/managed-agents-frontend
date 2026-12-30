@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import {
-  AlertTriangle, Boxes, CircleCheck, CircleX, Loader2, RefreshCw,
+  AlertTriangle, Boxes, ChevronRight, CircleCheck, CircleX, Loader2, RefreshCw,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { getTranscript } from '../../lib/chat-api'
 import { formatRunDuration, formatToolDuration, type ToolStepState } from '../../lib/chat-timeline'
+import { hasInjectedContext } from '../../lib/session-context'
 import { trajectoryFromTranscript, type TrajectoryTurn } from '../../lib/session-trajectory'
 import { cn } from '../../utils/format'
+import { InjectedContextDetails } from './TurnProcess'
 
 function StepIcon({ state }: { state: ToolStepState }) {
   if (state === 'succeeded') return <CircleCheck className="h-3.5 w-3.5 shrink-0 text-good" aria-label="Succeeded" />
@@ -71,8 +73,8 @@ export default function SessionTrajectory({ sessionId }: { sessionId: string }) 
     <div className="space-y-3" aria-busy={loading}>
       <div className="flex flex-wrap items-start gap-2">
         <p className="min-w-0 flex-1 text-[12px] leading-relaxed text-ink-400">
-          Read-only timeline of the recorded turns, tool steps, timing, and token usage.
-          In-flight turns appear here after they are saved.
+          Read-only timeline of the recorded turns, injected context, tool steps, timing, and
+          token usage. In-flight turns appear here after they are saved.
         </p>
         <Button
           variant="outline"
@@ -139,6 +141,20 @@ export default function SessionTrajectory({ sessionId }: { sessionId: string }) 
                     </span>
                   )}
                 </div>
+                {turn.context && hasInjectedContext(turn.context) && (
+                  <details className="group/context mt-2 rounded-lg border border-ink-800 bg-ink-900/40">
+                    <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-ink-300 hover:bg-ink-500/[0.05]">
+                      <ChevronRight
+                        className="h-3.5 w-3.5 shrink-0 text-ink-500 transition-transform group-open/context:rotate-90"
+                        aria-hidden="true"
+                      />
+                      <span className="font-medium">Context injection</span>
+                    </summary>
+                    <div className="border-t border-ink-800 p-2">
+                      <InjectedContextDetails context={turn.context} />
+                    </div>
+                  </details>
+                )}
                 {turn.user && (
                   <p
                     className="mt-2 line-clamp-3 break-words text-[12px] leading-relaxed text-ink-100"

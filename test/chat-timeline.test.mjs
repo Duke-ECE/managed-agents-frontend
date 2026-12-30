@@ -156,6 +156,7 @@ test('turn timings use the request start and completion timestamp', () => {
     message({ id: 3, role: 'assistant', createdAt: T3 }),
   ])
   assert.equal(timings.durationByAssistant.get(3), 3000)
+  assert.equal(timings.durationByUser.get(1), 3000)
   assert.equal(timings.toolStepsByAssistant.get(3), 1)
   assert.equal(timings.durationByToolGroup.get(2), 3000)
 
@@ -164,19 +165,39 @@ test('turn timings use the request start and completion timestamp', () => {
     message({ id: 2, role: 'assistant', createdAt: T0 }),
   ])
   assert.equal(legacy.durationByAssistant.get(2), undefined)
+  assert.equal(legacy.durationByUser.get(1), undefined)
 
   const streaming = computeTurnTimings([
     message({ id: 1, role: 'user', createdAt: T0 }),
     message({ id: 2, role: 'assistant', done: false, createdAt: T3 }),
   ])
   assert.equal(streaming.durationByAssistant.get(2), undefined)
+  assert.equal(streaming.durationByUser.get(1), undefined)
 
   const plain = computeTurnTimings([
     message({ id: 1, role: 'user', createdAt: T0 }),
     message({ id: 2, role: 'assistant', createdAt: T3 }),
   ])
   assert.equal(plain.durationByAssistant.get(2), 3000)
+  assert.equal(plain.durationByUser.get(1), 3000)
   assert.equal(plain.toolStepsByAssistant.get(2), 0)
+})
+
+test('transcript conversion attaches the turn context to its user message', () => {
+  const messages = transcriptToMessages([
+    { seq: 1, role: 'system', content_json: '{"content":"be brief"}', created_at: T0 },
+    { seq: 2, role: 'tools', content_json: '{"tools":[{"name":"bash","description":"Run","parameters":{"type":"object"}}]}', created_at: T0 },
+    { seq: 3, role: 'instructions', content_json: '{"label":"AGENTS.md","status":"included","content":"rules"}', created_at: T0 },
+    { seq: 4, role: 'config', content_json: '{"llm":{"api_key":"secret","base_url":"https://llm.example/v1","model":"m1"}}', created_at: T0 },
+    { seq: 5, role: 'user', content_json: '{"content":"hi"}', created_at: T0 },
+    { seq: 6, role: 'assistant', content_json: '{"content":"hello"}', created_at: T3 },
+  ], nextId())
+  assert.equal(messages[0].context.systemPrompt.content, 'be brief')
+  assert.equal(messages[0].context.modelConfig.model, 'm1')
+  assert.equal(messages[0].context.toolDefinitions[0].name, 'bash')
+  assert.equal(messages[0].context.contextEntries[0].status, 'included')
+  assert.equal(messages[1].context, undefined)
+  assert.ok(!JSON.stringify(messages).includes('secret'))
 })
 
 test('run and tool durations use DSH-style units', () => {

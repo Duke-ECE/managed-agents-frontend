@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { cn } from '../../utils/format'
 import {
-  formatRunDuration, formatToolDuration, processTitle, toolStepView,
+  formatToolDuration, processTitle, toolStepView,
   type ChatMessage, type ToolStepState,
 } from '../../lib/chat-timeline'
 
@@ -39,11 +39,11 @@ function StepToolIcon({ tool }: { tool: string }) {
  * and state), and each row expands independently to show full arguments and
  * output.
  */
-export default function ToolSteps({ messages, sandboxStarting, durationMs }: {
+export default function ToolSteps({ messages, sandboxStarting, showCompletionFallback = false }: {
   messages: ChatMessage[]
   sandboxStarting: boolean
-  /** Completed turn duration (ms) for the containing turn, when measurable. */
-  durationMs?: number
+  /** Legacy turns without measurable duration still show the old Completed state. */
+  showCompletionFallback?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [openSteps, setOpenSteps] = useState<Set<number>>(() => new Set())
@@ -84,9 +84,7 @@ export default function ToolSteps({ messages, sandboxStarting, durationMs }: {
           {pending > 0 && <span className="shrink-0 text-[11px] text-info">{pending} running</span>}
           {unavailable > 0 && <span className="shrink-0 text-[11px] text-warn">{unavailable} incomplete</span>}
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-ink-500">
-            {durationMs !== undefined
-              ? <span>Completed in {formatRunDuration(durationMs)}</span>
-              : completed && <span>Completed</span>}
+            {showCompletionFallback && completed && <span>Completed</span>}
             <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', open && 'rotate-180')} aria-hidden="true" />
           </span>
         </button>

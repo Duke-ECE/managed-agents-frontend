@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { extractRecordedSessionContext, instructionStatusLabel, toolParametersText } from '../src/lib/session-context.ts'
+import {
+  extractRecordedSessionContext, extractTurnContexts, hasInjectedContext, instructionStatusLabel,
+  mergeInjectedContext, toolParametersText,
+} from '../src/lib/session-context.ts'
 import { trajectoryFromTranscript } from '../src/lib/session-trajectory.ts'
 
 const T0 = '2026-12-29T10:00:00.000Z'
@@ -59,6 +62,45 @@ test('recorded context reads tool definitions and workspace instruction state', 
   assert.match(toolParametersText({ type: 'object' }), /"type": "object"/)
 })
 
+test('per-turn context snapshots are cumulative and preserve instructions state', () => {
+  const contexts = extractTurnContexts([
+    { seq: 1, role: 'system', content_json: JSON.stringify({ content: 'first prompt' }), created_at: T0 },
+    { seq: 2, role: 'tools', content_json: JSON.stringify({ tools: [{ name: 'bash', description: 'Run a command', parameters: { type: 'object' } }] }), created_at: T0 },
+    { seq: 3, role: 'instructions', content_json: JSON.stringify({ label: 'AGENTS.md', status: 'included', content: 'rules' }), created_at: T0 },
+    { seq: 4, role: 'config', content_json: JSON.stringify({ llm: { api_key: 'secret', base_url: 'https://llm.example/v1', model: 'm1' } }), created_at: T0 },
+    { seq: 5, role: 'user', content_json: JSON.stringify({ content: 'hi' }), created_at: T1 },
+    { seq: 6, role: 'assistant', content_json: JSON.stringify({ content: 'hello' }), created_at: T2 },
+    { seq: 7, role: 'instructions', content_json: JSON.stringify({ label: 'AGENTS.md', status: 'missing', content: '' }), created_at: T3 },
+    { seq: 8, role: 'user', content_json: JSON.stringify({ content: 'again' }), created_at: T3 },
+    { seq: 9, role: 'assistant', content_json: JSON.stringify({ content: 'welcome' }), created_at: T4 },
+  ])
+  const first = contexts.get(5)
+  assert.equal(first.systemPrompt.content, 'first prompt')
+  assert.equal(first.modelConfig.model, 'm1')
+  assert.equal(first.modelConfig.baseUrl, 'https://llm.example/v1')
+  assert.deepEqual(first.toolDefinitions.map(tool => tool.name), ['bash'])
+  assert.deepEqual(first.contextEntries.map(entry => [entry.label, entry.status, entry.content]), [
+    ['AGENTS.md', 'included', 'rules'],
+  ])
+  assert.ok(!JSON.stringify(first).includes('secret'))
+
+  const second = contexts.get(8)
+  assert.equal(second.systemPrompt.content, 'first prompt')
+  assert.equal(second.modelConfig.model, 'm1')
+  // Latest instruction record replaces the prior state but keeps other
+  // context inherited from the session head.
+  assert.deepEqual(second.contextEntries.map(entry => [entry.label, entry.status, entry.content]), [
+    ['AGENTS.md', 'missing', ''],
+  ])
+
+  assert.ok(hasInjectedContext(first))
+  const merged = mergeInjectedContext(first, { toolDefinitions: [], contextEntries: [second.contextEntries[0]] })
+  assert.equal(merged.systemPrompt.content, 'first prompt')
+  assert.equal(merged.modelConfig.model, 'm1')
+  assert.deepEqual(merged.toolDefinitions.map(tool => tool.name), ['bash'])
+  assert.equal(merged.contextEntries[0].status, 'missing')
+})
+
 test('trajectory groups turns with tool steps and measured durations', () => {
   const turns = trajectoryFromTranscript([
     { seq: 1, role: 'user', content_json: '{"content":"list files"}', created_at: T0 },
@@ -85,4 +127,18 @@ test('trajectory omits durations when a legacy transcript has no distinct timest
   ])
   assert.equal(turns.length, 1)
   assert.equal(turns[0].durationMs, undefined)
+})
+
+test('trajectory carries the per-turn injected context', () => {
+  const turns = trajectoryFromTranscript([
+    { seq: 1, role: 'system', content_json: '{"content":"base prompt"}', created_at: T0 },
+    { seq: 2, role: 'instructions', content_json: '{"label":"AGENTS.md","status":"included","content":"rules"}', created_at: T0 },
+    { seq: 3, role: 'config', content_json: '{"llm":{"base_url":"https://llm.example/v1","model":"m1"}}', created_at: T0 },
+    { seq: 4, role: 'user', content_json: '{"content":"hi"}', created_at: T0 },
+    { seq: 5, role: 'assistant', content_json: '{"content":"hello"}', created_at: T3 },
+  ])
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].context.systemPrompt.content, 'base prompt')
+  assert.equal(turns[0].context.modelConfig.model, 'm1')
+  assert.equal(turns[0].context.contextEntries[0].status, 'included')
 })

@@ -13,15 +13,16 @@ import { NativeSelect } from '../../components/ui/native-select'
 import { cn } from '../../utils/format'
 import ChatSidebar from './ChatSidebar'
 import Markdown from './Markdown'
-import SessionContext from './SessionContext'
 import SessionTrajectory from './SessionTrajectory'
 import ToolSteps from './ToolSteps'
+import TurnProcess from './TurnProcess'
 import { WorkspaceStatus } from './WorkspaceStatus'
 import { WorkspacePicker } from './WorkspacePicker'
 import {
-  computeTurnTimings, describeTurnStatus, formatRunDuration, groupMessages, transcriptToMessages, appendToolEvent, turnText,
+  computeTurnTimings, describeTurnStatus, groupMessages, transcriptToMessages, appendToolEvent, turnText,
   type ChatMessage, type ToolEventItem,
 } from '../../lib/chat-timeline'
+import { extractTurnContexts, hasInjectedContext, mergeInjectedContext } from '../../lib/session-context'
 import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-choices'
 import {
   readCachedSessionProjects, writeCachedSessionProjects, type SessionProject,
@@ -130,11 +131,9 @@ function SandboxStarting({ announce = false }: { announce?: boolean }) {
   )
 }
 
-function MessageBubble({ msg, sandboxStarting, durationMs, toolSteps = 0 }: {
+function MessageBubble({ msg, sandboxStarting }: {
   msg: ChatMessage
   sandboxStarting: boolean
-  durationMs?: number
-  toolSteps?: number
 }) {
   if (msg.role === 'user') {
     return (
@@ -150,9 +149,6 @@ function MessageBubble({ msg, sandboxStarting, durationMs, toolSteps = 0 }: {
 
   return (
     <div className="max-w-[800px] py-1">
-      {msg.done && durationMs !== undefined && toolSteps === 0 && (
-        <div className="mb-1 text-[11px] text-ink-500">Completed in {formatRunDuration(durationMs)}</div>
-      )}
       <div className="text-ink-100">
         {msg.text && <Markdown text={msg.text} />}
         {!msg.text && !msg.done && !msg.error && (
@@ -221,6 +217,8 @@ export default function ChatPage() {
     ? (sessions?.find(session => session.id === routeId)?.title || titles[routeId] || '')
     : ''
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  /** Live user turn whose persisted context is being refreshed after `done`. */
+  const [contextPendingFor, setContextPendingFor] = useState<number | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [hasMoreHistory, setHasMoreHistory] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -463,6 +461,7 @@ export default function ChatPage() {
     loadedSeqsRef.current = new Set()
     loadedTurnsRef.current = []
     oldestSeqRef.current = null
+    setContextPendingFor(null)
     if (!routeId) {
       setMessages([])
       setHasMoreHistory(false)
@@ -497,6 +496,29 @@ export default function ChatPage() {
         oldestSeqRef.current = turns.length > 0 ? turns[0].seq : null
         historyHasMoreRef.current[routeId] = page.has_more
         setHasMoreHistory(page.has_more)
+        // Context markers (system/tools/config/instructions) are recorded at
+        // the transcript head and when they change, so a window that starts
+        // mid-session may not contain them. Backfill contexts for this view
+        // from one full-transcript read without changing the message window.
+        if (page.has_more) {
+          const lastUserFresh = [...fresh].reverse().find((message) => message.role === 'user')
+          if (lastUserFresh && !lastUserFresh.context) setContextPendingFor(lastUserFresh.id)
+          void getTranscript(routeId, { limit: 0 }).then((full) => {
+            if (cancelled) return
+            const contexts = extractTurnContexts(full.messages)
+            setMessages((current) => current.map((message) => {
+              if (message.role !== 'user' || message.seq == null) return message
+              const context = contexts.get(message.seq)
+              return context && hasInjectedContext(context) ? { ...message, context } : message
+            }))
+          }).catch(() => {
+            // The visible window remains usable without the context backfill.
+          }).finally(() => {
+            if (!cancelled) {
+              setContextPendingFor((pending) => (pending === lastUserFresh?.id ? null : pending))
+            }
+          })
+        }
         const firstUser = turns.find((t) => t.role === 'user')
         if (firstUser) {
           const title = turnText(firstUser.content_json).trim().slice(0, 40)
@@ -538,6 +560,47 @@ export default function ChatPage() {
   // assistant text and just marks the bubble done.
   const stop = useCallback(() => {
     abortRef.current?.abort()
+  }, [])
+
+  /**
+   * Live turns arrive without context metadata. After `done`, append-turn is
+   * fire-and-forget, so retry the transcript briefly and attach the latest
+   * persisted context snapshot to the user message of this turn.
+   */
+  const refreshCompletedTurnContext = useCallback(async (sid: string, userId: number, content: string) => {
+    const previousContext = [...messagesRef.current].reverse()
+      .find((message) => message.role === 'user' && message.id !== userId)?.context
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, attempt * 150))
+      if (currentRoute.current !== sid) break
+      try {
+        const page = await getTranscript(sid, { limit: 20 })
+        const lastUser = [...page.messages].reverse().find((turn) => turn.role === 'user')
+        if (!lastUser || turnText(lastUser.content_json) !== content) continue
+        let update = extractTurnContexts(page.messages).get(lastUser.seq)
+        if (!previousContext) {
+          const full = await getTranscript(sid, { limit: 0 })
+          const fullUpdate = extractTurnContexts(full.messages).get(lastUser.seq)
+          if (fullUpdate) update = fullUpdate
+        }
+        setMessages((current) => {
+          const index = current.findIndex((message) => message.id === userId)
+          if (index < 0) return current
+          const lastUserLocal = [...current].reverse().find((message) => message.role === 'user')
+          if (lastUserLocal?.id !== userId) return current
+          const previous = previousContext
+            ?? [...current.slice(0, index)].reverse().find((message) => message.role === 'user')?.context
+          const merged = mergeInjectedContext(previous, update)
+          return current.map((message) => (
+            message.id === userId && merged ? { ...message, context: merged } : message
+          ))
+        })
+        break
+      } catch {
+        // Retry: the completed turn may not be persisted yet.
+      }
+    }
+    setContextPendingFor((pending) => (pending === userId ? null : pending))
   }, [])
 
   const newChat = useCallback(() => {
@@ -795,6 +858,7 @@ export default function ChatPage() {
               case 'done':
                 completed = true
                 setSandboxStarting(false)
+                setContextPendingFor(userMsg.id)
                 patch((m) => ({
                   ...m, done: true, usage: (data as DonePayload) ?? null, createdAt: new Date().toISOString(),
                 }))
@@ -814,6 +878,7 @@ export default function ChatPage() {
           },
         )
         if (!completed) settleTools(false)
+        if (completed) void refreshCompletedTurnContext(sid, userMsg.id, text)
         if (completed && workspaceSharing && workspaceOwner) {
           const title = routeId ? sessionTitle : text.slice(0, 40)
           void getWorkspace(sid, AbortSignal.timeout(5000)).then(workspace => {
@@ -859,7 +924,7 @@ export default function ChatPage() {
         abortRef.current = null
       }
     },
-    [routeId, selectedAgentId, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, location.state],
+    [routeId, selectedAgentId, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, location.state, refreshCompletedTurnContext],
   )
 
   // A fresh chat can send once an agent template is selected; an open session
@@ -879,6 +944,10 @@ export default function ChatPage() {
   // Consecutive tool calls render as one execution-step group.
   const messageGroups = groupMessages(messages)
   const turnTimings = computeTurnTimings(messages)
+  const latestUserId = [...messages].reverse().find((message) => message.role === 'user')?.id
+  // Used to keep the legacy Completed label on tool groups when the turn
+  // itself has no measurable duration.
+  let renderedTurnDuration: number | undefined
 
   const projectsPending = projectGroupingEnabled && projectLookupState === 'loading' && sessionProjects === null
   const turnStatus = describeTurnStatus(messages, streaming, sandboxStarting)
@@ -989,28 +1058,8 @@ export default function ChatPage() {
     <WorkspaceStatus key={routeId} sessionId={routeId} onNewChat={workspaceSharing ? newChatInWorkspace : undefined} />
   ) : null
 
-  const sessionRecord = routeId ? sessions?.find(session => session.id === routeId) : undefined
-  const sessionAgent = sessionAgentId ? agents?.find(agent => agent.id === sessionAgentId) : undefined
-  const sessionProject = routeId ? sessionProjects?.[routeId] : undefined
-  const projectsState: 'loading' | 'unavailable' | 'ready' = sessionProject
-    ? 'ready'
-    : projectsPending ? 'loading' : sessionProjects === null ? 'unavailable' : 'ready'
-  const contextControl = routeId ? (
-    <SessionContext
-      key={`context-${routeId}`}
-      sessionId={routeId}
-      session={sessionRecord}
-      title={sessionTitle}
-      sessionLoading={sessions === null}
-      agent={sessionAgent}
-      agentLoading={agents === null}
-      project={sessionProject}
-      projectsState={projectsState}
-    />
-  ) : null
-
-  const composerContext: ReactNode = agentControl || projectControl || contextControl
-    ? <>{agentControl}{projectControl}{contextControl}</>
+  const composerContext: ReactNode = agentControl || projectControl
+    ? <>{agentControl}{projectControl}</>
     : undefined
 
   return (
@@ -1171,24 +1220,35 @@ export default function ChatPage() {
                   </p>
                 </div>
               )}
-              {messageGroups.map((group) => group[0].role === 'tool' ? (
-                <ToolSteps
-                  key={group[0].id}
-                  messages={group}
-                  sandboxStarting={sandboxStarting}
-                  durationMs={turnTimings.durationByToolGroup.get(group[0].id)}
-                />
-              ) : (
-                group.map((msg) => (
-                  <MessageBubble
-                    key={msg.id}
-                    msg={msg}
-                    sandboxStarting={sandboxStarting}
-                    durationMs={turnTimings.durationByAssistant.get(msg.id)}
-                    toolSteps={turnTimings.toolStepsByAssistant.get(msg.id) ?? 0}
-                  />
+              {messageGroups.map((group) => {
+                if (group[0].role === 'tool') {
+                  return (
+                    <ToolSteps
+                      key={group[0].id}
+                      messages={group}
+                      sandboxStarting={sandboxStarting}
+                      showCompletionFallback={renderedTurnDuration === undefined}
+                    />
+                  )
+                }
+                if (group[0].role === 'user') {
+                  renderedTurnDuration = turnTimings.durationByUser.get(group[0].id)
+                }
+                return group.map((msg) => msg.role === 'user' ? (
+                  <div key={msg.id} className="space-y-2">
+                    <MessageBubble msg={msg} sandboxStarting={sandboxStarting} />
+                    <TurnProcess
+                      key={msg.id === latestUserId ? 'latest' : 'history'}
+                      durationMs={turnTimings.durationByUser.get(msg.id)}
+                      context={msg.context}
+                      defaultOpen={msg.id === latestUserId}
+                      loading={contextPendingFor === msg.id}
+                    />
+                  </div>
+                ) : (
+                  <MessageBubble key={msg.id} msg={msg} sandboxStarting={sandboxStarting} />
                 ))
-              ))}
+              })}
               <div ref={bottomRef} />
             </div>
             {trajectoryView && routeId && (

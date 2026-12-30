@@ -1,4 +1,7 @@
 import type { DonePayload, ToolResultPayload, TranscriptMessage } from './chat-api'
+import {
+  extractTurnContexts, hasInjectedContext, type InjectedContextSnapshot,
+} from './session-context.ts'
 
 export interface ToolEventItem {
   kind: 'tool_call' | 'tool_result'
@@ -22,6 +25,8 @@ export interface ChatMessage {
   partial: boolean
   /** RFC 3339 timestamp: request start for users, completion for assistants. */
   createdAt?: string
+  /** Cumulative injected context in effect for this user turn. */
+  context?: InjectedContextSnapshot
 }
 
 export type ToolStepState = 'starting' | 'running' | 'succeeded' | 'failed' | 'unavailable'
@@ -126,6 +131,7 @@ export function appendToolEvent(
 export function transcriptToMessages(turns: TranscriptMessage[], nextId: () => number): ChatMessage[] {
   let msgs: ChatMessage[] = []
   let pendingAssistant: ChatMessage[] = []
+  const contexts = extractTurnContexts(turns)
   const flushAssistant = () => {
     msgs.push(...pendingAssistant)
     pendingAssistant = []
@@ -141,6 +147,7 @@ export function transcriptToMessages(turns: TranscriptMessage[], nextId: () => n
     // prompt and the redacted LLM triple), not chat content — skip both.
     if (turn.role === 'system' || turn.role === 'config') continue
     if (turn.role !== 'user' && turn.role !== 'assistant') continue
+    const context = turn.role === 'user' ? contexts.get(turn.seq) : undefined
     if (turn.role === 'user') flushAssistant()
     const message: ChatMessage = {
       id: nextId(),
@@ -153,6 +160,7 @@ export function transcriptToMessages(turns: TranscriptMessage[], nextId: () => n
       usage: turn.role === 'assistant' ? turnUsage(turn.content_json) : null,
       partial: false,
       createdAt: turn.created_at,
+      ...(context && hasInjectedContext(context) ? { context } : {}),
     }
     if (turn.role === 'assistant') pendingAssistant.push(message)
     else msgs.push(message)
@@ -248,6 +256,8 @@ export function formatToolDuration(ms: number): string {
 export interface TurnTimings {
   /** Completed-turn duration in ms, keyed by assistant message id. */
   durationByAssistant: Map<number, number>
+  /** Completed-turn duration in ms, keyed by the turn's user message id. */
+  durationByUser: Map<number, number>
   /** Number of tool messages in a turn, keyed by assistant message id. */
   toolStepsByAssistant: Map<number, number>
   /** Completed-turn duration in ms, keyed by the first message id of a tool group. */
@@ -260,6 +270,7 @@ export interface TurnTimings {
  * duration rather than a fabricated one. */
 export function computeTurnTimings(messages: ChatMessage[]): TurnTimings {
   const durationByAssistant = new Map<number, number>()
+  const durationByUser = new Map<number, number>()
   const toolStepsByAssistant = new Map<number, number>()
   const durationByToolGroup = new Map<number, number>()
   let turnStart = Number.NaN
@@ -268,6 +279,7 @@ export function computeTurnTimings(messages: ChatMessage[]): TurnTimings {
   let toolGroupStarts: number[] = []
   let assistants: ChatMessage[] = []
   let previousWasTool = false
+  let turnUserId = -1
 
   const finalize = () => {
     for (const assistant of assistants) toolStepsByAssistant.set(assistant.id, toolSteps)
@@ -284,6 +296,7 @@ export function computeTurnTimings(messages: ChatMessage[]): TurnTimings {
     if (duration !== undefined) {
       for (const assistant of assistants) durationByAssistant.set(assistant.id, duration)
       for (const id of toolGroupStarts) durationByToolGroup.set(id, duration)
+      if (turnUserId >= 0) durationByUser.set(turnUserId, duration)
     }
     turnStart = Number.NaN
     lastToolAt = Number.NaN
@@ -291,12 +304,14 @@ export function computeTurnTimings(messages: ChatMessage[]): TurnTimings {
     toolGroupStarts = []
     assistants = []
     previousWasTool = false
+    turnUserId = -1
   }
 
   for (const message of messages) {
     if (message.role === 'user') {
       finalize()
       turnStart = message.createdAt ? Date.parse(message.createdAt) : Number.NaN
+      turnUserId = message.id
       continue
     }
     if (message.role === 'assistant') {
@@ -315,7 +330,7 @@ export function computeTurnTimings(messages: ChatMessage[]): TurnTimings {
     }
   }
   finalize()
-  return { durationByAssistant, toolStepsByAssistant, durationByToolGroup }
+  return { durationByAssistant, durationByUser, toolStepsByAssistant, durationByToolGroup }
 }
 
 function processActivityKind(tool: string): 'commands' | 'read' | 'edit' | 'tools' {

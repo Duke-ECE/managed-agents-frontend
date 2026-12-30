@@ -1,5 +1,4 @@
 import type { TranscriptMessage } from './chat-api'
-import { turnText } from './chat-timeline.ts'
 
 export interface RecordedSystemPrompt {
   content: string
@@ -43,6 +42,15 @@ export interface RecordedSessionContext {
   extraContext: RecordedExtraContext[]
 }
 
+/** The context that was in effect for one user turn. */
+export interface InjectedContextSnapshot {
+  systemPrompt?: RecordedSystemPrompt
+  modelConfig?: RecordedModelConfig
+  toolDefinitions: RecordedToolDefinition[]
+  /** Latest record per source, including workspace instruction statuses. */
+  contextEntries: RecordedExtraContext[]
+}
+
 function parseObject(contentJson: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(contentJson)
@@ -53,6 +61,11 @@ function parseObject(contentJson: string): Record<string, unknown> | null {
     // fall through
   }
   return null
+}
+
+function rawContentText(contentJson: string): string {
+  const parsed = parseObject(contentJson)
+  return parsed && typeof parsed.content === 'string' ? parsed.content : contentJson
 }
 
 function prettyJson(value: unknown): string {
@@ -79,6 +92,143 @@ export function toolParametersText(parameters: unknown): string {
   return prettyJson(parameters ?? {})
 }
 
+function readSystemPrompt(turn: TranscriptMessage): RecordedSystemPrompt {
+  return {
+    content: rawContentText(turn.content_json),
+    createdAt: turn.created_at,
+    update: false,
+  }
+}
+
+function readModelConfig(turn: TranscriptMessage): RecordedModelConfig | undefined {
+  const parsed = parseObject(turn.content_json)
+  const llm = parsed?.llm
+  if (!llm || typeof llm !== 'object' || Array.isArray(llm)) return undefined
+  const record = llm as Record<string, unknown>
+  const model = typeof record.model === 'string' ? record.model : undefined
+  const baseUrl = typeof record.base_url === 'string' ? record.base_url : undefined
+  if (!model && !baseUrl) return undefined
+  return { model, baseUrl, createdAt: turn.created_at }
+}
+
+function readToolDefinitions(turn: TranscriptMessage): RecordedToolDefinition[] {
+  const parsed = parseObject(turn.content_json)
+  const list = parsed && Array.isArray(parsed.tools) ? parsed.tools : []
+  const definitions: RecordedToolDefinition[] = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const tool = item as Record<string, unknown>
+    if (typeof tool.name !== 'string' || !tool.name) continue
+    definitions.push({
+      name: tool.name,
+      description: typeof tool.description === 'string' ? tool.description : '',
+      parameters: tool.parameters,
+      createdAt: turn.created_at,
+    })
+  }
+  return definitions
+}
+
+function readContextEntry(turn: TranscriptMessage): RecordedExtraContext | undefined {
+  if (turn.role !== 'context' && turn.role !== 'instructions') return undefined
+  const parsed = parseObject(turn.content_json)
+  const status = parsed && typeof parsed.status === 'string' ? parsed.status : undefined
+  const content = parsed && typeof parsed.content === 'string'
+    ? parsed.content
+    : parsed && typeof parsed.text === 'string'
+      ? parsed.text
+      : turn.role === 'instructions'
+        ? ''
+        : rawContentText(turn.content_json)
+  if (!content.trim() && (!status || status === 'empty' || status === 'included')) return undefined
+  const label = parsed && typeof parsed.label === 'string'
+    ? parsed.label
+    : parsed && typeof parsed.source === 'string'
+      ? parsed.source
+      : turn.role === 'instructions' ? 'Instructions' : 'Injected context'
+  const digest = parsed && typeof parsed.digest === 'string' ? parsed.digest : undefined
+  const observedBytes = parsed && typeof parsed.observedBytes === 'number' ? parsed.observedBytes : undefined
+  const maxBytes = parsed && typeof parsed.maxBytes === 'number' ? parsed.maxBytes : undefined
+  return {
+    label, content, createdAt: turn.created_at,
+    ...(status ? { status } : {}),
+    ...(digest ? { digest } : {}),
+    ...(observedBytes !== undefined ? { observedBytes } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+  }
+}
+
+/**
+ * Map each user turn to the cumulative injected context in effect for it.
+ * Context records precede the user record of the turn they affect. Later
+ * records replace earlier ones; the config's API key is never included.
+ */
+export function extractTurnContexts(turns: TranscriptMessage[]): Map<number, InjectedContextSnapshot> {
+  const contexts = new Map<number, InjectedContextSnapshot>()
+  let systemPrompt: RecordedSystemPrompt | undefined
+  let modelConfig: RecordedModelConfig | undefined
+  let toolDefinitions: RecordedToolDefinition[] = []
+  const contextEntries = new Map<string, RecordedExtraContext>()
+  const snapshot = (): InjectedContextSnapshot => ({
+    ...(systemPrompt ? { systemPrompt } : {}),
+    ...(modelConfig ? { modelConfig } : {}),
+    toolDefinitions: toolDefinitions.slice(),
+    contextEntries: [...contextEntries.values()],
+  })
+  for (const turn of turns) {
+    if (turn.role === 'system') {
+      systemPrompt = { ...readSystemPrompt(turn), update: Boolean(systemPrompt) }
+      continue
+    }
+    if (turn.role === 'config') {
+      modelConfig = readModelConfig(turn) ?? modelConfig
+      continue
+    }
+    if (turn.role === 'tools') {
+      toolDefinitions = readToolDefinitions(turn)
+      continue
+    }
+    if (turn.role === 'context' || turn.role === 'instructions') {
+      const entry = readContextEntry(turn)
+      if (entry) contextEntries.set(entry.label, entry)
+      continue
+    }
+    if (turn.role === 'user') contexts.set(turn.seq, snapshot())
+  }
+  return contexts
+}
+
+export function hasInjectedContext(context: InjectedContextSnapshot | undefined): boolean {
+  if (!context) return false
+  return Boolean(context.systemPrompt || context.modelConfig
+    || context.toolDefinitions.length > 0 || context.contextEntries.length > 0)
+}
+
+/**
+ * Overlay context records from a recent partial transcript on top of the
+ * previous turn's snapshot. Runtime only records context when it changes, so
+ * a window that starts after the session head may contain only the updates;
+ * unchanged system/tools/config/instructions come from the prior snapshot.
+ */
+export function mergeInjectedContext(
+  base: InjectedContextSnapshot | undefined,
+  update: InjectedContextSnapshot | undefined,
+): InjectedContextSnapshot | undefined {
+  if (!base) return update
+  if (!update) return base
+  const entries = new Map(base.contextEntries.map((entry) => [entry.label, entry]))
+  for (const entry of update.contextEntries) entries.set(entry.label, entry)
+  const merged: InjectedContextSnapshot = {
+    toolDefinitions: update.toolDefinitions.length > 0 ? update.toolDefinitions : base.toolDefinitions,
+    contextEntries: [...entries.values()],
+  }
+  const systemPrompt = update.systemPrompt ?? base.systemPrompt
+  if (systemPrompt) merged.systemPrompt = systemPrompt
+  const modelConfig = update.modelConfig ?? base.modelConfig
+  if (modelConfig) merged.modelConfig = modelConfig
+  return merged
+}
+
 /**
  * Extract the context records the runtime actually persisted in a session
  * transcript: the system prompt, the frozen model configuration, and any
@@ -93,69 +243,22 @@ export function extractRecordedSessionContext(turns: TranscriptMessage[]): Recor
   const extraContext: RecordedExtraContext[] = []
   for (const turn of turns) {
     if (turn.role === 'tools') {
-      const parsed = parseObject(turn.content_json)
-      const list = parsed && Array.isArray(parsed.tools) ? parsed.tools : []
       toolDefinitions.length = 0
-      for (const item of list) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-        const tool = item as Record<string, unknown>
-        if (typeof tool.name !== 'string' || !tool.name) continue
-        toolDefinitions.push({
-          name: tool.name,
-          description: typeof tool.description === 'string' ? tool.description : '',
-          parameters: tool.parameters,
-          createdAt: turn.created_at,
-        })
-      }
+      toolDefinitions.push(...readToolDefinitions(turn))
       continue
     }
     if (turn.role === 'system') {
-      const parsed = parseObject(turn.content_json)
-      const content = parsed && typeof parsed.content === 'string' ? parsed.content : turnText(turn.content_json)
-      systemPrompts.push({
-        content,
-        createdAt: turn.created_at,
-        update: systemPrompts.length > 0,
-      })
+      systemPrompts.push({ ...readSystemPrompt(turn), update: systemPrompts.length > 0 })
       continue
     }
     if (turn.role === 'config') {
-      const parsed = parseObject(turn.content_json)
-      const llm = parsed?.llm
-      if (!llm || typeof llm !== 'object' || Array.isArray(llm)) continue
-      const record = llm as Record<string, unknown>
-      const model = typeof record.model === 'string' ? record.model : undefined
-      const baseUrl = typeof record.base_url === 'string' ? record.base_url : undefined
-      if (model || baseUrl) {
-        modelConfigs.push({ model, baseUrl, createdAt: turn.created_at })
-      }
+      const config = readModelConfig(turn)
+      if (config) modelConfigs.push(config)
       continue
     }
     if (turn.role === 'context' || turn.role === 'instructions') {
-      const parsed = parseObject(turn.content_json)
-      const status = parsed && typeof parsed.status === 'string' ? parsed.status : undefined
-      const hasContent = parsed && typeof parsed.content === 'string'
-        ? parsed.content
-        : parsed && typeof parsed.text === 'string'
-          ? parsed.text
-          : turn.role === 'instructions' ? '' : turnText(turn.content_json)
-      if (!hasContent.trim() && (!status || status === 'empty' || status === 'included')) continue
-      const content = hasContent
-      const label = parsed && typeof parsed.label === 'string'
-        ? parsed.label
-        : parsed && typeof parsed.source === 'string'
-          ? parsed.source
-          : turn.role === 'instructions' ? 'Instructions' : 'Injected context'
-      const digest = parsed && typeof parsed.digest === 'string' ? parsed.digest : undefined
-      const observedBytes = parsed && typeof parsed.observedBytes === 'number' ? parsed.observedBytes : undefined
-      const maxBytes = parsed && typeof parsed.maxBytes === 'number' ? parsed.maxBytes : undefined
-      extraContext.push({
-        label, content, createdAt: turn.created_at,
-        ...(status ? { status } : {}),
-        ...(digest ? { digest } : {}),
-        ...(observedBytes !== undefined ? { observedBytes } : {}),
-        ...(maxBytes !== undefined ? { maxBytes } : {}),
-      })
+      const entry = readContextEntry(turn)
+      if (entry) extraContext.push(entry)
     }
   }
   return { systemPrompts, modelConfigs, toolDefinitions, extraContext }
