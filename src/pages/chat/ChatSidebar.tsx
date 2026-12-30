@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ChevronRight, CircleStop, Folder, MessageSquarePlus, MessageSquare, Pencil, Search, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { ChevronRight, CircleStop, Folder, MessageSquarePlus, MessageSquare, MoreHorizontal, Pencil, Search, Trash2 } from 'lucide-react'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
@@ -12,9 +12,9 @@ import type { SessionRecord } from '../../lib/chat-api'
  * ended, newest activity first within each group. When the owner mapping is
  * available, chats bound to a project are grouped under Projects; the rest
  * stay in Recents. A search box filters the loaded sessions client-side;
- * "Load more" appends the next page. Hover actions: rename (inline), end,
- * delete (purge, confirmed). Project rows toggle in place and expose an
- * inline display-name editor.
+ * "Load more" appends the next page. Hover actions: rename (inline) and a
+ * more menu with end and delete (purge, confirmed). Project rows toggle in
+ * place and expose an inline display-name editor.
  */
 export default function ChatSidebar({
   sessions,
@@ -70,6 +70,9 @@ export default function ChatSidebar({
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null)
   const [projectRenameDraft, setProjectRenameDraft] = useState('')
+  const [sessionMenu, setSessionMenu] = useState<{ session: SessionRecord; top: number; right: number } | null>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const sorted = [...(sessions ?? [])].sort((a, b) => {
     if ((a.status === 'active') !== (b.status === 'active')) return a.status === 'active' ? -1 : 1
@@ -116,6 +119,47 @@ export default function ChatSidebar({
       return next
     })
   }
+
+  const openSessionMenu = (event: ReactMouseEvent<HTMLButtonElement>, session: SessionRecord) => {
+    if (sessionMenu?.session.id === session.id) {
+      setSessionMenu(null)
+      return
+    }
+    const rect = event.currentTarget.getBoundingClientRect()
+    const menuHeight = session.status === 'active' ? 76 : 40
+    const opensAbove = rect.bottom + 4 + menuHeight > window.innerHeight
+    menuTriggerRef.current = event.currentTarget
+    setSessionMenu({
+      session,
+      top: opensAbove ? rect.top - menuHeight - 4 : rect.bottom + 4,
+      right: Math.max(8, window.innerWidth - rect.right),
+    })
+  }
+
+  const closeSessionMenu = () => setSessionMenu(null)
+
+  useEffect(() => {
+    if (!sessionMenu) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return
+      if (menuRef.current?.contains(event.target) || menuTriggerRef.current?.contains(event.target)) return
+      setSessionMenu(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setSessionMenu(null)
+      menuTriggerRef.current?.focus()
+    }
+    const onViewportChange = () => setSessionMenu(null)
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', onViewportChange)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', onViewportChange)
+    }
+  }, [sessionMenu])
 
   const projectGroups: Array<{ id: string; title: string; sessions: SessionRecord[]; latest: number }> = []
   const byProject = new Map<string, { id: string; title: string; sessions: SessionRecord[]; latest: number }>()
@@ -193,23 +237,16 @@ export default function ChatSidebar({
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
-            {s.status === 'active' && (
-              <button
-                type="button"
-                title="End this chat"
-                onClick={() => onEnd(s.id)}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-warn"
-              >
-                <CircleStop className="h-3.5 w-3.5" />
-              </button>
-            )}
             <button
               type="button"
-              title="Delete this chat permanently"
-              onClick={() => setPurgeTarget(s)}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-bad"
+              title="More chat actions"
+              aria-label={`More actions for ${label}`}
+              aria-haspopup="menu"
+              aria-expanded={sessionMenu?.session.id === s.id}
+              onClick={(event) => openSessionMenu(event, s)}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
@@ -240,7 +277,7 @@ export default function ChatSidebar({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
+      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2" onScroll={closeSessionMenu}>
         {(sessions === null || projectsPending) && !error && (
           <div className="space-y-2 px-1 pt-1">
             {Array.from({ length: 5 }).map((_, i) => (
@@ -370,6 +407,39 @@ export default function ChatSidebar({
           </button>
         )}
       </div>
+
+      {sessionMenu && (
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label={`Actions for ${sessionMenu.session.title ?? titles[sessionMenu.session.id] ?? `Session ${sessionMenu.session.id.slice(-6)}`}`}
+          className="fixed z-50 min-w-[150px] rounded-lg border border-ink-700 bg-ink-900 p-1 text-[12px] shadow-float"
+          style={{ top: sessionMenu.top, right: sessionMenu.right }}
+        >
+          {sessionMenu.session.status === 'active' && (
+            <button
+              type="button"
+              role="menuitem"
+              autoFocus
+              onClick={() => { closeSessionMenu(); onEnd(sessionMenu.session.id) }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-200 transition-colors hover:bg-ink-500/[0.10] hover:text-warn"
+            >
+              <CircleStop className="h-3.5 w-3.5" aria-hidden="true" />
+              End chat
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            autoFocus={sessionMenu.session.status !== 'active'}
+            onClick={() => { closeSessionMenu(); setPurgeTarget(sessionMenu.session) }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-bad transition-colors hover:bg-bad-soft"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Delete permanently
+          </button>
+        </div>
+      )}
 
       <ConfirmDialog
         open={purgeTarget !== null}
