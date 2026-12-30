@@ -26,7 +26,7 @@ import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-cho
 import {
   readCachedSessionProjects, writeCachedSessionProjects, type SessionProject,
 } from '../../lib/session-projects'
-import { sessionViewFromSearch } from '../../lib/session-view'
+import { sessionViewFromSearch, sessionViewSearch } from '../../lib/session-view'
 import { SwrCache, TRANSCRIPT_STORAGE_PREFIX } from './transcript-cache'
 import {
   ApiError,
@@ -1040,7 +1040,10 @@ export default function ChatPage() {
           loadingMore={sessionsLoadingMore}
           onNew={() => { newChat(); setMobileSessionsOpen(false) }}
           onNewInProject={(id, title) => { newChatInWorkspace(id, title); setMobileSessionsOpen(false) }}
-          onSelect={(sid) => { navigate(`/chat/${sid}`); setMobileSessionsOpen(false) }}
+          onSelect={(sid) => {
+            navigate(`/chat/${sid}${trajectoryView ? sessionViewSearch(searchParams, 'trajectory') : ''}`)
+            setMobileSessionsOpen(false)
+          }}
           onEnd={endChat}
           onRename={renameChat}
           onRenameProject={renameProject}
