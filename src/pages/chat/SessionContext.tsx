@@ -160,7 +160,7 @@ export default function SessionContext({
         <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>Context</span>
       </button>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[90vh] grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display text-[16px]">
             <Info className="h-4 w-4 text-accent" aria-hidden="true" />
@@ -171,7 +171,7 @@ export default function SessionContext({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3">
+        <div className="min-w-0 space-y-3">
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12px]">
             <dt className="text-ink-400">Chat</dt>
             <dd className="min-w-0 break-words text-ink-100">
