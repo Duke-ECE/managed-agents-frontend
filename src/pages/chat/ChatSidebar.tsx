@@ -217,7 +217,7 @@ export default function ChatSidebar({
             title={rowTitle}
             className="flex h-9 min-w-0 flex-1 items-center gap-2 px-3 text-left"
           >
-            <div className={cn('min-w-0 flex-1 truncate text-[13px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
+            <div className={cn('min-w-0 flex-1 truncate text-[12px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
               {label}
             </div>
             {ended && (
