@@ -526,7 +526,7 @@ export interface TranscriptPage {
  * pass beforeSeq (the smallest seq currently loaded) to page backwards. */
 export async function getTranscript(
   sessionId: string,
-  opts?: { limit?: number; beforeSeq?: number },
+  opts?: { limit?: number; beforeSeq?: number; signal?: AbortSignal },
 ): Promise<TranscriptPage> {
   const params = new URLSearchParams()
   if (opts?.limit != null) params.set('limit', String(opts.limit))
@@ -534,6 +534,7 @@ export async function getTranscript(
   const qs = params.toString()
   const res = await apiFetch(`${API_BASE}/api/sessions/${sessionId}/messages${qs ? `?${qs}` : ''}`, {
     headers: await authHeaders(),
+    signal: opts?.signal,
   })
   await throwIfNotOk(res)
   const data = (await res.json()) as { messages?: TranscriptMessage[]; has_more?: boolean }

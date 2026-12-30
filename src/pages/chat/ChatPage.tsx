@@ -12,11 +12,12 @@ import { cn } from '../../utils/format'
 import ChatSidebar from './ChatSidebar'
 import Markdown from './Markdown'
 import SessionContext from './SessionContext'
+import SessionTrajectory from './SessionTrajectory'
 import ToolSteps from './ToolSteps'
 import { WorkspaceStatus } from './WorkspaceStatus'
 import { WorkspacePicker } from './WorkspacePicker'
 import {
-  describeTurnStatus, groupMessages, transcriptToMessages, appendToolEvent, turnText,
+  computeTurnTimings, describeTurnStatus, formatRunDuration, groupMessages, transcriptToMessages, appendToolEvent, turnText,
   type ChatMessage, type ToolEventItem,
 } from '../../lib/chat-timeline'
 import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-choices'
@@ -126,7 +127,12 @@ function SandboxStarting({ announce = false }: { announce?: boolean }) {
   )
 }
 
-function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStarting: boolean }) {
+function MessageBubble({ msg, sandboxStarting, durationMs, toolSteps = 0 }: {
+  msg: ChatMessage
+  sandboxStarting: boolean
+  durationMs?: number
+  toolSteps?: number
+}) {
   if (msg.role === 'user') {
     return (
       <div className="flex justify-end">
@@ -141,6 +147,9 @@ function MessageBubble({ msg, sandboxStarting }: { msg: ChatMessage; sandboxStar
 
   return (
     <div className="max-w-[800px] py-1">
+      {msg.done && durationMs !== undefined && toolSteps === 0 && (
+        <div className="mb-1 text-[11px] text-ink-500">Completed in {formatRunDuration(durationMs)}</div>
+      )}
       <div className="text-ink-100">
         {msg.text && <Markdown text={msg.text} />}
         {!msg.text && !msg.done && !msg.error && (
@@ -670,13 +679,14 @@ export default function ChatPage() {
       // Every session runs an agent template — a fresh chat can't start without one.
       if (!routeId && !selectedAgentId) return
       setSandboxStarting(false)
+      const createdAt = new Date().toISOString()
       // The first tool use in a session is what creates (or wakes) its
       // sandbox; show the boot state for that call instead of a bare spinner.
       let awaitingSandboxStart = !messagesRef.current.some((message) => message.role === 'tool')
 
       const userMsg: ChatMessage = {
         id: nextMsgId.current++, role: 'user', text,
-        tools: [], done: true, error: null, usage: null, partial: false,
+        tools: [], done: true, error: null, usage: null, partial: false, createdAt,
       }
       const assistantMsg: ChatMessage = {
         id: nextMsgId.current++, role: 'assistant', text: '',
@@ -713,6 +723,13 @@ export default function ChatPage() {
           navigate(`/chat/${newId}`)
         }
 
+        // The real Chat request starts after any session creation above; use
+        // that moment as the turn start so the live clock matches the durable
+        // runtime timestamps instead of counting session-creation latency.
+        const turnStartedAt = new Date().toISOString()
+        setMessages((msgs) => msgs.map((m) => (
+          m.id === userMsg.id ? { ...m, createdAt: turnStartedAt } : m
+        )))
         const controller = new AbortController()
         abortRef.current = controller
         let completed = false
@@ -739,7 +756,7 @@ export default function ChatPage() {
                 }
                 if (event === 'tool_result') setSandboxStarting(false)
                 setMessages((msgs) => appendToolEvent(
-                  msgs, { kind: event as ToolEventItem['kind'], data }, () => nextMsgId.current++,
+                  msgs, { kind: event as ToolEventItem['kind'], data, createdAt: new Date().toISOString() }, () => nextMsgId.current++,
                   undefined, assistantMsg.id,
                 ))
                 break
@@ -757,6 +774,7 @@ export default function ChatPage() {
                   error: message,
                   done: true,
                   partial: m.text.length > 0 || m.tools.length > 0,
+                  createdAt: new Date().toISOString(),
                 }))
                 settleTools(false)
                 break
@@ -764,7 +782,9 @@ export default function ChatPage() {
               case 'done':
                 completed = true
                 setSandboxStarting(false)
-                patch((m) => ({ ...m, done: true, usage: (data as DonePayload) ?? null }))
+                patch((m) => ({
+                  ...m, done: true, usage: (data as DonePayload) ?? null, createdAt: new Date().toISOString(),
+                }))
                 settleTools(true)
                 break
               default:
@@ -775,7 +795,10 @@ export default function ChatPage() {
         // The stream ended without a done frame (connection dropped cleanly
         // mid-turn) — whatever text streamed is not in the transcript.
         patch((m) =>
-          m.done ? m : { ...m, done: true, partial: m.text.length > 0 || m.tools.length > 0 },
+          m.done ? m : {
+            ...m, done: true, partial: m.text.length > 0 || m.tools.length > 0,
+            createdAt: new Date().toISOString(),
+          },
         )
         if (!completed) settleTools(false)
         if (completed && workspaceSharing && workspaceOwner) {
@@ -789,7 +812,10 @@ export default function ChatPage() {
       } catch (err) {
         if (isAbortError(err)) {
           // Stop button (or navigation): keep the partial text, flag it.
-          patch((m) => ({ ...m, done: true, partial: m.text.length > 0 || m.tools.length > 0 }))
+          patch((m) => ({
+            ...m, done: true, partial: m.text.length > 0 || m.tools.length > 0,
+            createdAt: new Date().toISOString(),
+          }))
           settleTools(false)
           return
         }
@@ -800,6 +826,7 @@ export default function ChatPage() {
             done: true,
             error: m.error ?? 'This session has ended on the server.',
             partial: m.text.length > 0 || m.tools.length > 0,
+            createdAt: new Date().toISOString(),
           }))
           settleTools(false)
         } else {
@@ -809,6 +836,7 @@ export default function ChatPage() {
             done: true,
             error: m.error ?? message,
             partial: m.text.length > 0 || m.tools.length > 0,
+            createdAt: new Date().toISOString(),
           }))
           settleTools(false)
         }
@@ -837,6 +865,7 @@ export default function ChatPage() {
 
   // Consecutive tool calls render as one execution-step group.
   const messageGroups = groupMessages(messages)
+  const turnTimings = computeTurnTimings(messages)
 
   const projectsPending = projectGroupingEnabled && projectLookupState === 'loading' && sessionProjects === null
   const turnStatus = describeTurnStatus(messages, streaming, sandboxStarting)
@@ -955,6 +984,7 @@ export default function ChatPage() {
     : projectsPending ? 'loading' : sessionProjects === null ? 'unavailable' : 'ready'
   const contextControl = routeId ? (
     <SessionContext
+      key={`context-${routeId}`}
       sessionId={routeId}
       session={sessionRecord}
       title={sessionTitle}
@@ -965,9 +995,10 @@ export default function ChatPage() {
       projectsState={projectsState}
     />
   ) : null
+  const trajectoryControl = routeId ? <SessionTrajectory key={`trajectory-${routeId}`} sessionId={routeId} /> : null
 
-  const composerContext: ReactNode = agentControl || projectControl || contextControl
-    ? <>{agentControl}{projectControl}{contextControl}</>
+  const composerContext: ReactNode = agentControl || projectControl || contextControl || trajectoryControl
+    ? <>{agentControl}{projectControl}{contextControl}{trajectoryControl}</>
     : undefined
 
   return (
@@ -1119,9 +1150,22 @@ export default function ChatPage() {
               </div>
             )}
             {messageGroups.map((group) => group[0].role === 'tool' ? (
-              <ToolSteps key={group[0].id} messages={group} sandboxStarting={sandboxStarting} />
+              <ToolSteps
+                key={group[0].id}
+                messages={group}
+                sandboxStarting={sandboxStarting}
+                durationMs={turnTimings.durationByToolGroup.get(group[0].id)}
+              />
             ) : (
-              group.map((msg) => <MessageBubble key={msg.id} msg={msg} sandboxStarting={sandboxStarting} />)
+              group.map((msg) => (
+                <MessageBubble
+                  key={msg.id}
+                  msg={msg}
+                  sandboxStarting={sandboxStarting}
+                  durationMs={turnTimings.durationByAssistant.get(msg.id)}
+                  toolSteps={turnTimings.toolStepsByAssistant.get(msg.id) ?? 0}
+                />
+              ))
             ))}
             <div ref={bottomRef} />
           </div>

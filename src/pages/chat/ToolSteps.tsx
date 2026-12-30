@@ -4,7 +4,10 @@ import {
   SquareTerminal, Wrench,
 } from 'lucide-react'
 import { cn } from '../../utils/format'
-import { toolStepView, type ChatMessage, type ToolStepState } from '../../lib/chat-timeline'
+import {
+  formatRunDuration, formatToolDuration, processTitle, toolStepView,
+  type ChatMessage, type ToolStepState,
+} from '../../lib/chat-timeline'
 
 const stateLabel: Record<ToolStepState, string> = {
   starting: 'Starting sandbox',
@@ -36,9 +39,11 @@ function StepToolIcon({ tool }: { tool: string }) {
  * and state), and each row expands independently to show full arguments and
  * output.
  */
-export default function ToolSteps({ messages, sandboxStarting }: {
+export default function ToolSteps({ messages, sandboxStarting, durationMs }: {
   messages: ChatMessage[]
   sandboxStarting: boolean
+  /** Completed turn duration (ms) for the containing turn, when measurable. */
+  durationMs?: number
 }) {
   const [open, setOpen] = useState(false)
   const [openSteps, setOpenSteps] = useState<Set<number>>(() => new Set())
@@ -73,16 +78,15 @@ export default function ToolSteps({ messages, sandboxStarting }: {
         >
           <SquareTerminal className="h-4 w-4 shrink-0 text-ink-500" aria-hidden="true" />
           <span className="shrink-0 text-[12px] font-medium text-ink-300">
-            {steps.length === 1 ? 'Execution step' : 'Execution steps'}
-          </span>
-          <span className="shrink-0 rounded-full border border-ink-700 px-1.5 text-[10px] tabular-nums text-ink-400">
-            {steps.length}
+            {processTitle(messages)}
           </span>
           {failed > 0 && <span className="shrink-0 text-[11px] text-bad">{failed} failed</span>}
           {pending > 0 && <span className="shrink-0 text-[11px] text-info">{pending} running</span>}
           {unavailable > 0 && <span className="shrink-0 text-[11px] text-warn">{unavailable} incomplete</span>}
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-ink-500">
-            {completed && <span>Completed</span>}
+            {durationMs !== undefined
+              ? <span>Completed in {formatRunDuration(durationMs)}</span>
+              : completed && <span>Completed</span>}
             <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', open && 'rotate-180')} aria-hidden="true" />
           </span>
         </button>
@@ -120,6 +124,9 @@ export default function ToolSteps({ messages, sandboxStarting }: {
 
                   {expanded && (
                     <div id={detailId} className="mb-1 ml-5 space-y-2 border-l border-ink-800 pl-3">
+                      {step.durationMs !== undefined && (
+                        <p className="text-[11px] text-ink-500">Took {formatToolDuration(step.durationMs)}</p>
+                      )}
                       {step.argumentsDetail && (
                         <div>
                           <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-ink-500">Arguments</p>

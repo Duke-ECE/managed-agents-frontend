@@ -1,10 +1,14 @@
-import { useState } from 'react'
-import { Bot, Folder, Info } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Bot, ChevronRight, Folder, Info } from 'lucide-react'
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from '../../components/ui/dialog'
 import { cn } from '../../utils/format'
-import type { AgentTemplate, SessionRecord } from '../../lib/chat-api'
+import { getTranscript, type AgentTemplate, type SessionRecord } from '../../lib/chat-api'
+import {
+  extractRecordedSessionContext, type RecordedExtraContext, type RecordedSessionContext,
+  type RecordedSystemPrompt,
+} from '../../lib/session-context'
 import type { SessionProject } from '../../lib/session-projects'
 
 function formatDate(value?: string) {
@@ -13,11 +17,32 @@ function formatDate(value?: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
+function ContextPromptRow({ label, source, content }: {
+  label: string
+  source?: string
+  content: string
+}) {
+  return (
+    <details className="group rounded-lg border border-ink-800 bg-ink-850/40">
+      <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] text-ink-200 hover:bg-ink-500/[0.05]">
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-500 transition-transform group-open:rotate-90" aria-hidden="true" />
+        <span className="font-medium">{label}</span>
+        {source && <span className="min-w-0 truncate text-[11px] text-ink-500">{source}</span>}
+      </summary>
+      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-ink-800 px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-200">
+        {content}
+      </pre>
+    </details>
+  )
+}
+
 /**
- * Read-only context inspector for an existing chat. It shows the durable
- * session identity, the active agent template's LLM/tools/prompt, and the
- * linked project. It never exposes credentials: agent reads omit API keys and
- * the transcript's config turns are already redacted by session-manager.
+ * Read-only injected-context inspector for an existing chat. It first loads
+ * the full recorded transcript so it can show the session's actual persisted
+ * system prompt(s) and frozen model configuration, with the current agent
+ * template prompt as a clearly labeled fallback. Credentials are never shown:
+ * agent reads omit API keys and the transcript's config turns are redacted by
+ * session-manager; the parser also drops any api_key defensively.
  */
 export default function SessionContext({
   sessionId,
@@ -39,6 +64,34 @@ export default function SessionContext({
   projectsState: 'loading' | 'unavailable' | 'ready'
 }) {
   const [open, setOpen] = useState(false)
+  const [recorded, setRecorded] = useState<RecordedSessionContext | null>(null)
+  const [contextLoading, setContextLoading] = useState(false)
+  const [contextError, setContextError] = useState('')
+
+  useEffect(() => {
+    if (!open) return
+    const abort = new AbortController()
+    let cancelled = false
+    setContextLoading(true)
+    setContextError('')
+    setRecorded(null)
+    getTranscript(sessionId, { limit: 0, signal: abort.signal })
+      .then((page) => {
+        if (cancelled) return
+        setRecorded(extractRecordedSessionContext(page.messages))
+      })
+      .catch(() => {
+        if (!cancelled) setContextError('Could not load the recorded session context.')
+      })
+      .finally(() => {
+        if (!cancelled) setContextLoading(false)
+      })
+    return () => {
+      cancelled = true
+      abort.abort()
+    }
+  }, [open, sessionId])
+
   const agentId = session?.agent_id
   const agentName = agent?.name
     ?? (agentId
@@ -46,14 +99,21 @@ export default function SessionContext({
       : session
         ? 'No agent template'
         : sessionLoading ? 'Loading chat…' : 'Unknown')
-  const model = session?.llm_model || agent?.llm_model || (sessionLoading || agentLoading ? 'Loading…' : '')
+  const latestConfig = recorded?.modelConfigs[recorded.modelConfigs.length - 1]
+  const model = latestConfig?.model || session?.llm_model || agent?.llm_model || (sessionLoading || agentLoading ? 'Loading…' : '')
   const provider = agentId
     ? (agent ? (agent.llm_mode === 'custom' ? 'Custom endpoint' : 'Platform default') : (agentLoading ? 'Loading…' : 'Unavailable'))
     : (session ? 'No agent template' : sessionLoading ? 'Loading…' : 'Unavailable')
+  const endpoint = latestConfig?.baseUrl
+    || (agent?.llm_mode === 'custom' ? agent.llm_base_url : '')
   const tools = !agent
     ? (agentLoading || sessionLoading ? 'Loading…' : 'Unavailable')
     : agent.tools.length > 0 ? agent.tools.join(', ') : 'All built-in tools'
-  const prompt = agent?.system_prompt?.trim() ?? ''
+  const currentPrompt = agent?.system_prompt?.trim() ?? ''
+  const recordedPrompts: RecordedSystemPrompt[] = recorded?.systemPrompts ?? []
+  const latestRecordedPrompt = recordedPrompts[recordedPrompts.length - 1]?.content.trim()
+  const currentDiffers = Boolean(latestRecordedPrompt && currentPrompt && latestRecordedPrompt !== currentPrompt)
+  const extraContext: RecordedExtraContext[] = recorded?.extraContext ?? []
   const projectValue = project?.title ?? (
     projectsState === 'loading'
       ? 'Loading projects…'
@@ -78,7 +138,7 @@ export default function SessionContext({
             Session context
           </DialogTitle>
           <DialogDescription className="text-[12px] leading-relaxed text-ink-400">
-            Read-only details for this chat. The system prompt and tools come from the active agent template; credentials are never shown.
+            Read-only session metadata and the context actually injected into this chat. Recorded prompts and model settings come from the session transcript; credentials are never shown.
           </DialogDescription>
         </DialogHeader>
 
@@ -104,10 +164,10 @@ export default function SessionContext({
             <dd className="min-w-0 break-all font-mono text-[11px] text-ink-200">{model || 'Unavailable'}</dd>
             <dt className="text-ink-400">Provider</dt>
             <dd className="text-ink-200">{provider}</dd>
-            {agent?.llm_mode === 'custom' && agent.llm_base_url && (
+            {endpoint && (
               <>
                 <dt className="text-ink-400">Endpoint</dt>
-                <dd className="min-w-0 break-all font-mono text-[11px] text-ink-300">{agent.llm_base_url}</dd>
+                <dd className="min-w-0 break-all font-mono text-[11px] text-ink-300">{endpoint}</dd>
               </>
             )}
             <dt className="text-ink-400">Tools</dt>
@@ -126,28 +186,74 @@ export default function SessionContext({
           <div className="border-t border-ink-800 pt-3">
             <p className="mb-1.5 flex flex-wrap items-center gap-2 text-[12px] font-medium text-ink-200">
               System prompt
-              <span className="text-[10px] font-normal text-ink-500">current agent template</span>
+              <span className="text-[10px] font-normal text-ink-500">
+                {recordedPrompts.length > 0 ? 'recorded in session transcript' : 'current agent template'}
+              </span>
             </p>
-            {agentLoading || sessionLoading ? (
+            {contextLoading && recordedPrompts.length === 0 ? (
+              <p role="status" className="text-[12px] text-ink-400">Loading recorded session context…</p>
+            ) : recordedPrompts.length > 0 ? (
+              <div className="space-y-1.5">
+                {recordedPrompts.map((prompt, index) => (
+                  <ContextPromptRow
+                    key={`${prompt.createdAt ?? 'prompt'}-${index}`}
+                    label={prompt.update ? 'System prompt updated' : 'System prompt'}
+                    source="Agent template"
+                    content={prompt.content}
+                  />
+                ))}
+                {currentDiffers && currentPrompt && (
+                  <>
+                    <p className="text-[11px] leading-relaxed text-ink-500">
+                      The current agent template prompt differs from the last recorded prompt. The next turn uses the current template prompt.
+                    </p>
+                    <ContextPromptRow
+                      label="Current agent template prompt"
+                      source={agent?.name}
+                      content={currentPrompt}
+                    />
+                  </>
+                )}
+              </div>
+            ) : !contextLoading && agentLoading ? (
               <p role="status" className="text-[12px] text-ink-400">Loading agent template…</p>
-            ) : agent ? (
-              prompt
-                ? (
-                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-ink-800 bg-ink-850/60 px-3 py-2 font-mono text-[11px] leading-relaxed text-ink-200">
-                    {prompt}
-                  </pre>
-                )
-                : <p className="text-[12px] text-ink-400">This agent template has no system prompt.</p>
+            ) : currentPrompt ? (
+              <ContextPromptRow label="Current agent template prompt" source={agent?.name} content={currentPrompt} />
             ) : (
               <p className="text-[12px] text-ink-400">
-                {agentId
-                  ? 'The agent template for this chat is unavailable, so its system prompt cannot be shown.'
-                  : session
-                    ? 'This chat has no agent template attached.'
-                    : 'Session details are unavailable for this chat in the loaded chat list.'}
+                {contextError ??
+                  (agentId
+                    ? 'No system prompt is recorded, and the agent template for this chat is unavailable.'
+                    : session
+                      ? 'This chat has no agent template attached.'
+                      : 'Session details are unavailable for this chat in the loaded chat list.')}
               </p>
             )}
+            {contextError && (recordedPrompts.length > 0 || currentPrompt) && (
+              <p role="alert" className="mt-1.5 text-[11px] text-warn">{contextError}</p>
+            )}
           </div>
+
+          {extraContext.length > 0 && (
+            <div className="border-t border-ink-800 pt-3">
+              <p className="mb-1.5 text-[12px] font-medium text-ink-200">Additional injected context</p>
+              <div className="space-y-1.5">
+                {extraContext.map((entry, index) => (
+                  <ContextPromptRow
+                    key={`${entry.createdAt ?? 'context'}-${index}`}
+                    label={entry.label}
+                    source={entry.createdAt ? formatDate(entry.createdAt) : undefined}
+                    content={entry.content}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+          {!contextLoading && !contextError && extraContext.length === 0 && (
+            <p className="text-[11px] leading-relaxed text-ink-500">
+              No additional workspace instruction files (such as AGENTS.md) are recorded for this session.
+            </p>
+          )}
         </div>
       </DialogContent>
     </Dialog>

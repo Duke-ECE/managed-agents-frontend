@@ -3,6 +3,8 @@ import type { DonePayload, ToolResultPayload, TranscriptMessage } from './chat-a
 export interface ToolEventItem {
   kind: 'tool_call' | 'tool_result'
   data: unknown
+  /** Actual event time (RFC 3339), from the durable transcript or live receipt. */
+  createdAt?: string
 }
 
 export interface ChatMessage {
@@ -18,6 +20,8 @@ export interface ChatMessage {
   /** the stream broke (error/abort) mid-turn — this text was never written
    * to the durable transcript */
   partial: boolean
+  /** RFC 3339 timestamp: request start for users, completion for assistants. */
+  createdAt?: string
 }
 
 export type ToolStepState = 'starting' | 'running' | 'succeeded' | 'failed' | 'unavailable'
@@ -36,6 +40,8 @@ export interface ToolStepView {
   /** Result text (or a waiting/unavailable placeholder while incomplete). */
   detail: string
   partial: boolean
+  /** Measured call-to-result time when both event timestamps are present. */
+  durationMs?: number
 }
 
 /** Extract the display text from a turn's JSON-encoded content_json. */
@@ -111,6 +117,7 @@ export function appendToolEvent(
   return [...messages.slice(0, index), {
     id: nextId(), seq, role: 'tool', text: '', tools: [item],
     done: item.kind === 'tool_result', error: null, usage: null, partial: false,
+    ...(item.createdAt ? { createdAt: item.createdAt } : {}),
   }, ...messages.slice(index)]
 }
 
@@ -127,7 +134,7 @@ export function transcriptToMessages(turns: TranscriptMessage[], nextId: () => n
     if (turn.role === 'tool_call' || turn.role === 'tool_result') {
       let data: unknown = turn.content_json
       try { data = JSON.parse(turn.content_json) } catch { /* keep the raw string */ }
-      msgs = appendToolEvent(msgs, { kind: turn.role, data }, nextId, turn.seq)
+      msgs = appendToolEvent(msgs, { kind: turn.role, data, createdAt: turn.created_at }, nextId, turn.seq)
       continue
     }
     // System prompts and config turns are session metadata (the persisted
@@ -145,6 +152,7 @@ export function transcriptToMessages(turns: TranscriptMessage[], nextId: () => n
       error: null,
       usage: turn.role === 'assistant' ? turnUsage(turn.content_json) : null,
       partial: false,
+      createdAt: turn.created_at,
     }
     if (turn.role === 'assistant') pendingAssistant.push(message)
     else msgs.push(message)
@@ -200,6 +208,11 @@ export function toolStepView(msg: ChatMessage, sandboxStarting: boolean): ToolSt
     : msg.done
       ? 'No saved result'
       : state === 'starting' ? 'Starting sandbox…' : 'Running…'
+  const callAt = call?.createdAt ? Date.parse(call.createdAt) : Number.NaN
+  const resultAt = result?.createdAt ? Date.parse(result.createdAt) : Number.NaN
+  const durationMs = Number.isFinite(callAt) && Number.isFinite(resultAt) && resultAt > callAt
+    ? resultAt - callAt
+    : undefined
   return {
     rawTool,
     tool: rawTool === 'bash' ? 'shell' : rawTool,
@@ -208,7 +221,142 @@ export function toolStepView(msg: ChatMessage, sandboxStarting: boolean): ToolSt
     state,
     detail,
     partial: msg.partial,
+    ...(durationMs === undefined ? {} : { durationMs }),
   }
+}
+
+/** Format a completed turn duration the way the DeepSeek Harness trace does:
+ * whole seconds, a minimum of one second, minutes at 60s and hours at 60m. */
+export function formatRunDuration(ms: number): string {
+  const total = Math.max(1, Math.floor(Math.max(0, ms) / 1000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const seconds = total % 60
+  const parts: string[] = []
+  if (hours > 0) parts.push(`${hours}h`)
+  if (total >= 60) parts.push(`${minutes}m`)
+  parts.push(`${seconds}s`)
+  return parts.join(' ')
+}
+
+/** Compact duration for one tool step; sub-second timing keeps milliseconds. */
+export function formatToolDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`
+  return formatRunDuration(ms)
+}
+
+export interface TurnTimings {
+  /** Completed-turn duration in ms, keyed by assistant message id. */
+  durationByAssistant: Map<number, number>
+  /** Number of tool messages in a turn, keyed by assistant message id. */
+  toolStepsByAssistant: Map<number, number>
+  /** Completed-turn duration in ms, keyed by the first message id of a tool group. */
+  durationByToolGroup: Map<number, number>
+}
+
+/** Correlate a turn's start (user request timestamp) with its completion
+ * (assistant completion timestamp, or the last tool event when the turn has
+ * no assistant text). Legacy transcripts without distinct timestamps yield no
+ * duration rather than a fabricated one. */
+export function computeTurnTimings(messages: ChatMessage[]): TurnTimings {
+  const durationByAssistant = new Map<number, number>()
+  const toolStepsByAssistant = new Map<number, number>()
+  const durationByToolGroup = new Map<number, number>()
+  let turnStart = Number.NaN
+  let lastToolAt = Number.NaN
+  let toolSteps = 0
+  let toolGroupStarts: number[] = []
+  let assistants: ChatMessage[] = []
+  let previousWasTool = false
+
+  const finalize = () => {
+    for (const assistant of assistants) toolStepsByAssistant.set(assistant.id, toolSteps)
+    let end = Number.NaN
+    const lastAssistant = assistants[assistants.length - 1]
+    if (lastAssistant && lastAssistant.done && !lastAssistant.error && !lastAssistant.partial && lastAssistant.createdAt) {
+      end = Date.parse(lastAssistant.createdAt)
+    } else if (assistants.length === 0 && Number.isFinite(lastToolAt)) {
+      end = lastToolAt
+    }
+    const duration = Number.isFinite(turnStart) && Number.isFinite(end) && end > turnStart
+      ? end - turnStart
+      : undefined
+    if (duration !== undefined) {
+      for (const assistant of assistants) durationByAssistant.set(assistant.id, duration)
+      for (const id of toolGroupStarts) durationByToolGroup.set(id, duration)
+    }
+    turnStart = Number.NaN
+    lastToolAt = Number.NaN
+    toolSteps = 0
+    toolGroupStarts = []
+    assistants = []
+    previousWasTool = false
+  }
+
+  for (const message of messages) {
+    if (message.role === 'user') {
+      finalize()
+      turnStart = message.createdAt ? Date.parse(message.createdAt) : Number.NaN
+      continue
+    }
+    if (message.role === 'assistant') {
+      assistants.push(message)
+      previousWasTool = false
+      continue
+    }
+    if (message.role === 'tool') {
+      toolSteps++
+      if (!previousWasTool) toolGroupStarts.push(message.id)
+      previousWasTool = true
+      for (const item of message.tools) {
+        const at = item.createdAt ? Date.parse(item.createdAt) : Number.NaN
+        if (Number.isFinite(at) && (!Number.isFinite(lastToolAt) || at > lastToolAt)) lastToolAt = at
+      }
+    }
+  }
+  finalize()
+  return { durationByAssistant, toolStepsByAssistant, durationByToolGroup }
+}
+
+function processActivityKind(tool: string): 'commands' | 'read' | 'edit' | 'tools' {
+  if (tool === 'shell') return 'commands'
+  if (tool === 'read') return 'read'
+  if (tool === 'write' || tool === 'edit') return 'edit'
+  return 'tools'
+}
+
+function processActivityPhrase(kind: ReturnType<typeof processActivityKind>, count: number): string {
+  switch (kind) {
+    case 'commands': return `Ran ${count} command${count === 1 ? '' : 's'}`
+    case 'read': return `Read ${count} file${count === 1 ? '' : 's'}`
+    case 'edit': return `Updated ${count} file${count === 1 ? '' : 's'}`
+    default: return `Used ${count} tool${count === 1 ? '' : 's'}`
+  }
+}
+
+function lowercaseFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1)
+}
+
+/** DSH-style process title composed from ranked tool categories (for example
+ * "Ran 2 commands and updated 1 file"). */
+export function processTitle(messages: ChatMessage[]): string {
+  const counts = new Map<ReturnType<typeof processActivityKind>, number>()
+  const order = new Map<ReturnType<typeof processActivityKind>, number>()
+  for (const message of messages) {
+    if (message.role !== 'tool') continue
+    const kind = processActivityKind(toolStepView(message, false).tool)
+    if (!order.has(kind)) order.set(kind, order.size)
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const phrases = [...counts]
+    .sort((left, right) => right[1] - left[1] || (order.get(left[0]) ?? 0) - (order.get(right[0]) ?? 0))
+    .map(([kind, count]) => processActivityPhrase(kind, count))
+  if (phrases.length === 0) return 'Execution steps'
+  if (phrases.length === 1) return phrases[0]
+  const continued = phrases.map((phrase, index) => index === 0 ? phrase : lowercaseFirst(phrase))
+  if (continued.length === 2) return `${continued[0]} and ${continued[1]}`
+  return `${continued.slice(0, -1).join(', ')}, and ${continued[continued.length - 1]}`
 }
 
 export interface TurnStatus {

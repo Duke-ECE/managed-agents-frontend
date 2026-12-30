@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  appendToolEvent, describeTurnStatus, groupMessages, toolArgumentsDetail, toolStepView, transcriptToMessages,
+  appendToolEvent, computeTurnTimings, describeTurnStatus, formatRunDuration, formatToolDuration, groupMessages,
+  processTitle, toolArgumentsDetail, toolStepView, transcriptToMessages,
 } from '../src/lib/chat-timeline.ts'
 
 const nextId = () => {
@@ -15,6 +16,11 @@ function message(overrides) {
     ...overrides,
   }
 }
+
+const T0 = '2026-12-29T10:00:00.000Z'
+const T1 = '2026-12-29T10:00:01.000Z'
+const T2 = '2026-12-29T10:00:02.000Z'
+const T3 = '2026-12-29T10:00:03.000Z'
 
 test('transcript conversion folds tool pairs and renders the answer after them', () => {
   const messages = transcriptToMessages([
@@ -119,4 +125,91 @@ test('turn status reports streaming, tool progress, usage, and interruption', ()
   assert.match(interrupted?.text ?? '', /not saved/)
 
   assert.equal(describeTurnStatus([message({ role: 'user' })], false, false), null)
+})
+
+test('transcript timestamps flow into messages and tool events', () => {
+  const messages = transcriptToMessages([
+    { seq: 1, role: 'user', content_json: '{"content":"run"}', created_at: T0 },
+    { seq: 2, role: 'assistant', content_json: '{"content":"done"}', created_at: T3 },
+    { seq: 3, role: 'tool_call', content_json: '{"tool":"bash"}', created_at: T1 },
+    { seq: 4, role: 'tool_result', content_json: '{"tool":"bash","ok":true}', created_at: T2 },
+  ], nextId())
+  assert.deepEqual(messages.map(m => m.role), ['user', 'tool', 'assistant'])
+  assert.equal(messages[0].createdAt, T0)
+  assert.equal(messages[1].createdAt, T1)
+  assert.equal(messages[1].tools[0].createdAt, T1)
+  assert.equal(messages[1].tools[1].createdAt, T2)
+  assert.equal(messages[2].createdAt, T3)
+})
+
+test('turn timings use the request start and completion timestamp', () => {
+  const tool = message({
+    id: 2, role: 'tool', done: true, createdAt: T1,
+    tools: [
+      { kind: 'tool_call', data: { tool: 'bash' }, createdAt: T1 },
+      { kind: 'tool_result', data: { tool: 'bash', ok: true, output: 'ok' }, createdAt: T2 },
+    ],
+  })
+  const timings = computeTurnTimings([
+    message({ id: 1, role: 'user', createdAt: T0 }),
+    tool,
+    message({ id: 3, role: 'assistant', createdAt: T3 }),
+  ])
+  assert.equal(timings.durationByAssistant.get(3), 3000)
+  assert.equal(timings.toolStepsByAssistant.get(3), 1)
+  assert.equal(timings.durationByToolGroup.get(2), 3000)
+
+  const legacy = computeTurnTimings([
+    message({ id: 1, role: 'user', createdAt: T0 }),
+    message({ id: 2, role: 'assistant', createdAt: T0 }),
+  ])
+  assert.equal(legacy.durationByAssistant.get(2), undefined)
+
+  const streaming = computeTurnTimings([
+    message({ id: 1, role: 'user', createdAt: T0 }),
+    message({ id: 2, role: 'assistant', done: false, createdAt: T3 }),
+  ])
+  assert.equal(streaming.durationByAssistant.get(2), undefined)
+
+  const plain = computeTurnTimings([
+    message({ id: 1, role: 'user', createdAt: T0 }),
+    message({ id: 2, role: 'assistant', createdAt: T3 }),
+  ])
+  assert.equal(plain.durationByAssistant.get(2), 3000)
+  assert.equal(plain.toolStepsByAssistant.get(2), 0)
+})
+
+test('run and tool durations use DSH-style units', () => {
+  assert.equal(formatRunDuration(0), '1s')
+  assert.equal(formatRunDuration(18_000), '18s')
+  assert.equal(formatRunDuration(1_112_000), '18m 32s')
+  assert.equal(formatRunDuration(11_045_000), '3h 4m 5s')
+  assert.equal(formatToolDuration(250), '250ms')
+  assert.equal(formatToolDuration(1_500), '1s')
+})
+
+test('process titles summarize ranked tool categories', () => {
+  const tool = (id, toolName) => message({
+    id, role: 'tool', tools: [{ kind: 'tool_call', data: { tool: toolName } }],
+  })
+  assert.equal(processTitle([tool(1, 'bash')]), 'Ran 1 command')
+  assert.equal(processTitle([tool(1, 'bash'), tool(2, 'bash')]), 'Ran 2 commands')
+  assert.equal(processTitle([tool(1, 'read')]), 'Read 1 file')
+  assert.equal(processTitle([tool(1, 'write'), tool(2, 'write')]), 'Updated 2 files')
+  assert.equal(
+    processTitle([tool(1, 'bash'), tool(2, 'bash'), tool(3, 'read'), tool(4, 'write')]),
+    'Ran 2 commands, read 1 file, and updated 1 file',
+  )
+  assert.equal(processTitle([tool(1, 'custom')]), 'Used 1 tool')
+})
+
+test('tool step duration comes from its call and result timestamps', () => {
+  const view = toolStepView(message({
+    role: 'tool',
+    tools: [
+      { kind: 'tool_call', data: { tool: 'bash', arguments_json: '{"command":"ls"}' }, createdAt: T1 },
+      { kind: 'tool_result', data: { tool: 'bash', ok: true, output: 'ok' }, createdAt: T3 },
+    ],
+  }), false)
+  assert.equal(view.durationMs, 2000)
 })
