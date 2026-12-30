@@ -208,14 +208,14 @@ export default function ChatSidebar({
               else if (e.key === 'Escape') setRenamingId(null)
             }}
             onBlur={() => commitRename(s.id)}
-            className="mx-2 my-1 h-7 min-w-0 flex-1 border-accent px-2 text-[12px]"
+            className="mx-2 my-0.5 h-7 min-w-0 flex-1 border-accent px-2 text-[12px]"
           />
         ) : (
           <button
             type="button"
             onClick={() => onSelect(s.id)}
             title={rowTitle}
-            className="flex h-9 min-w-0 flex-1 items-center gap-2 px-3 text-left"
+            className="flex h-8 min-w-0 flex-1 items-center gap-2 px-3 text-left"
           >
             <div className={cn('min-w-0 flex-1 truncate text-[12px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
               {label}
