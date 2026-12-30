@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  AlertTriangle, Boxes, ChevronRight, CircleCheck, CircleX, Loader2, RefreshCw,
+  AlertTriangle, Bot, Boxes, ChevronRight, CircleCheck, CircleX, Loader2, RefreshCw,
 } from 'lucide-react'
 import { Button } from '../../components/ui/button'
 import { getTranscript } from '../../lib/chat-api'
@@ -156,12 +156,15 @@ export default function SessionTrajectory({ sessionId }: { sessionId: string }) 
                   </details>
                 )}
                 {turn.user && (
-                  <p
-                    className="mt-2 line-clamp-3 break-words text-[12px] leading-relaxed text-ink-100"
-                    title={turn.user.text}
-                  >
-                    {turn.user.text}
-                  </p>
+                  <div className="mt-2 flex flex-col items-end gap-1" role="group" aria-label="Your message">
+                    <span className="text-[11px] font-semibold text-accent-fg">You</span>
+                    <p
+                      className="max-w-[85%] line-clamp-3 break-words whitespace-pre-wrap rounded-2xl bg-accent/15 px-3 py-2 text-[12px] leading-relaxed text-ink-100"
+                      title={turn.user.text}
+                    >
+                      {turn.user.text}
+                    </p>
+                  </div>
                 )}
                 {turn.tools.length > 0 && (
                   <ul className="mt-2 space-y-1">
@@ -184,12 +187,18 @@ export default function SessionTrajectory({ sessionId }: { sessionId: string }) 
                   </ul>
                 )}
                 {turn.assistant?.text && (
-                  <p
-                    className="mt-2 line-clamp-3 break-words text-[12px] leading-relaxed text-ink-300"
-                    title={turn.assistant.text}
-                  >
-                    {turn.assistant.text}
-                  </p>
+                  <div className="mt-2 flex flex-col items-start gap-1" role="group" aria-label="Assistant reply">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-vio">
+                      <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                      Assistant
+                    </span>
+                    <p
+                      className="max-w-[85%] line-clamp-3 break-words whitespace-pre-wrap rounded-2xl border border-ink-800 bg-ink-850/60 px-3 py-2 text-[12px] leading-relaxed text-ink-200"
+                      title={turn.assistant.text}
+                    >
+                      {turn.assistant.text}
+                    </p>
+                  </div>
                 )}
               </li>
             ))}
