@@ -1,3 +1,4 @@
+import { chatTitle } from '../../lib/chat-title'
 import {
   useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent, type ReactNode,
@@ -45,6 +46,7 @@ import {
   purgeSession,
   renameWorkspace,
   renameSession,
+  regenerateSessionTitle,
   setSessionPermission,
   streamSessionMessage,
   PLATFORM_AGENT_ID,
@@ -110,7 +112,7 @@ export default function ChatPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const trajectoryView = routeId !== null && sessionViewFromSearch(searchParams) === 'trajectory'
+  const trajectoryView = sessionViewFromSearch(searchParams) === 'trajectory'
   const { setHeaderTitle } = useOutletContext<{ setHeaderTitle: (title: string | null) => void }>()
 
   // /api/me capability flags. null = unknown (fetch failed or in flight) —
@@ -149,7 +151,7 @@ export default function ChatPage() {
   )
   const [titles, setTitles] = useState<Record<string, string>>({})
   const sessionTitle = routeId
-    ? (sessions?.find(session => session.id === routeId)?.title || titles[routeId] || '')
+    ? chatTitle(routeId, sessions?.find(session => session.id === routeId)?.title, titles[routeId])
     : ''
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -676,6 +678,12 @@ export default function ChatPage() {
       .catch(() => {}) // the old title stays; the next list refresh settles it
   }, [])
 
+  const regenerateChat = useCallback(async (sid: string) => {
+    const title = await regenerateSessionTitle(sid)
+    setSessions((list) => list?.map((session) => session.id === sid ? { ...session, title } : session) ?? list)
+    setTitles((current) => ({ ...current, [sid]: title }))
+  }, [])
+
   // Projects store their own owner-scoped display name; update every loaded
   // chat mapping entry so the sidebar group and the composer picker agree
   // immediately, then let the next usage refresh settle the persisted value.
@@ -729,7 +737,7 @@ export default function ChatPage() {
       if (!routeId && !selectedAgentId) return
       // Sending from the Trajectory tab returns to Chat so the new turn is visible.
       if (trajectoryView && routeId) {
-        navigate(`/chat/${routeId}`, { replace: true, state: location.state })
+        navigate({ pathname: `/chat/${routeId}`, search: sessionViewSearch(searchParams, 'chat') }, { replace: true, state: location.state })
       }
       setSandboxStarting(false)
       const createdAt = new Date().toISOString()
@@ -778,7 +786,7 @@ export default function ChatPage() {
           setSessions((list) => [record, ...(list ?? [])])
           const title = text.slice(0, 40)
           setTitles((t) => ({ ...t, [newId]: title }))
-          navigate(`/chat/${newId}`)
+          navigate({ pathname: `/chat/${newId}`, search: sessionViewSearch(searchParams, 'chat') })
         }
 
         // The real Chat request starts after any session creation above; use
@@ -896,7 +904,7 @@ export default function ChatPage() {
         abortRef.current = null
       }
     },
-    [routeId, selectedAgentId, selectedPermissionMode, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, location.state, refreshCompletedTurnContext],
+    [routeId, selectedAgentId, selectedPermissionMode, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, searchParams, location.state, refreshCompletedTurnContext],
   )
 
   // A fresh chat can send once an agent template is selected; an open session
@@ -1099,6 +1107,7 @@ export default function ChatPage() {
           }}
           onEnd={endChat}
           onRename={renameChat}
+          onRegenerateTitle={regenerateChat}
           onRenameProject={renameProject}
           onDelete={purgeChat}
           onLoadMore={loadMoreSessions}
@@ -1185,9 +1194,9 @@ export default function ChatPage() {
           <div className="min-h-0 flex-1">
             {/* Messages */}
             <div
-              id={routeId ? 'session-panel-chat' : undefined}
-              role={routeId ? 'tabpanel' : undefined}
-              aria-labelledby={routeId ? 'session-tab-chat' : undefined}
+              id="session-panel-chat"
+              role="tabpanel"
+              aria-labelledby="session-tab-chat"
               className={cn('h-full space-y-6 overflow-y-auto py-2 pr-1', trajectoryView && 'hidden')}
             >
               {hasMoreHistory && !historyLoading && (
@@ -1254,16 +1263,24 @@ export default function ChatPage() {
               })}
               <div ref={bottomRef} />
             </div>
-            {trajectoryView && routeId && (
-              <div
-                id="session-panel-trajectory"
-                role="tabpanel"
-                aria-labelledby="session-tab-trajectory"
-                className="h-full overflow-y-auto py-2 pr-1"
-              >
+            <div
+              id="session-panel-trajectory"
+              role="tabpanel"
+              aria-labelledby="session-tab-trajectory"
+              className="h-full overflow-y-auto py-2 pr-1"
+              hidden={!trajectoryView}
+            >
+              {trajectoryView && (routeId ? (
                 <SessionTrajectory key={`trajectory-${routeId}`} sessionId={routeId} />
-              </div>
-            )}
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                  <h3 className="font-display text-[15px] font-semibold text-ink-100">No trajectory yet</h3>
+                  <p className="mt-1 max-w-sm text-[13px] text-ink-400">
+                    Send a message to start recording this chat’s trajectory.
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
 
           {noUsableAgent && (

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { ChevronRight, CircleStop, Folder, MessageSquarePlus, MessageSquare, MoreHorizontal, Pencil, Search, Trash2 } from 'lucide-react'
+import { ChevronRight, CircleStop, Folder, MessageSquarePlus, MessageSquare, MoreHorizontal, Pencil, Search, Sparkles, Trash2 } from 'lucide-react'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { cn, timeAgo } from '../../utils/format'
+import { chatTitle } from '../../lib/chat-title'
 import type { SessionRecord } from '../../lib/chat-api'
 
 /**
@@ -12,8 +13,8 @@ import type { SessionRecord } from '../../lib/chat-api'
  * ended, newest activity first within each group. When the owner mapping is
  * available, chats bound to a project are grouped under Projects; the rest
  * stay in Recents. A search box filters the loaded sessions client-side;
- * "Load more" appends the next page. Hover actions: rename (inline) and a
- * more menu with end and delete (purge, confirmed). Project rows toggle in
+ * "Load more" appends the next page. The chat action menu offers rename, title
+ * regeneration, end, and confirmed deletion. Project rows toggle in
  * place and expose an inline display-name editor.
  */
 export default function ChatSidebar({
@@ -30,6 +31,7 @@ export default function ChatSidebar({
   onSelect,
   onEnd,
   onRename,
+  onRegenerateTitle,
   onRenameProject,
   onDelete,
   onLoadMore,
@@ -55,6 +57,7 @@ export default function ChatSidebar({
   onEnd: (id: string) => void
   /** rename; an empty title is a no-op and never reaches here */
   onRename: (id: string, title: string) => void
+  onRegenerateTitle: (id: string) => Promise<void>
   /** rename a project; an empty title is a no-op and never reaches here */
   onRenameProject: (id: string, title: string) => void
   /** hard-delete (purge) after the danger confirmation */
@@ -64,6 +67,8 @@ export default function ChatSidebar({
   onPrefetchSession?: (id: string) => void
 }) {
   const [query, setQuery] = useState('')
+  const [generatingTitleFor, setGeneratingTitleFor] = useState<string | null>(null)
+  const [titleError, setTitleError] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [purgeTarget, setPurgeTarget] = useState<SessionRecord | null>(null)
@@ -84,13 +89,27 @@ export default function ChatSidebar({
   const q = query.trim().toLowerCase()
   const visible = q
     ? sorted.filter((s) => {
-        const label = (s.title ?? titles[s.id] ?? '').toLowerCase()
+        const label = chatTitle(s.id, s.title, titles[s.id]).toLowerCase()
         return label.includes(q) || s.id.toLowerCase().includes(q)
       })
     : sorted
 
+  const generateTitle = async (id: string) => {
+    if (generatingTitleFor) return
+    closeSessionMenu()
+    setTitleError(null)
+    setGeneratingTitleFor(id)
+    try {
+      await onRegenerateTitle(id)
+    } catch (error) {
+      setTitleError(error instanceof Error ? error.message : 'Unable to regenerate the title.')
+    } finally {
+      setGeneratingTitleFor(null)
+    }
+  }
+
   const startRename = (s: SessionRecord) => {
-    setRenameDraft(s.title ?? titles[s.id] ?? '')
+    setRenameDraft(s.title?.trim() || titles[s.id]?.trim() || '')
     setRenamingId(s.id)
   }
 
@@ -126,7 +145,7 @@ export default function ChatSidebar({
       return
     }
     const rect = event.currentTarget.getBoundingClientRect()
-    const menuHeight = session.status === 'active' ? 76 : 40
+    const menuHeight = session.status === 'active' ? 140 : 104
     const opensAbove = rect.bottom + 4 + menuHeight > window.innerHeight
     menuTriggerRef.current = event.currentTarget
     setSessionMenu({
@@ -184,7 +203,7 @@ export default function ChatSidebar({
   const renderSession = (s: SessionRecord) => {
     const active = s.id === activeId
     const renaming = renamingId === s.id
-    const label = s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`
+    const label = chatTitle(s.id, s.title, titles[s.id])
     const ended = s.status !== 'active'
     const rowTitle = `${label} · ${timeAgo(s.last_active || s.created_at)}${ended ? ' · ended' : ''}`
     return (
@@ -215,7 +234,7 @@ export default function ChatSidebar({
             type="button"
             onClick={() => onSelect(s.id)}
             title={rowTitle}
-            className="flex h-8 min-w-0 flex-1 items-center gap-2 px-3 text-left"
+            className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-3 pr-10 text-left"
           >
             <div className={cn('min-w-0 flex-1 truncate text-[12px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
               {label}
@@ -226,15 +245,7 @@ export default function ChatSidebar({
           </button>
         )}
         {!renaming && (
-          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg bg-gradient-to-l from-ink-900 via-ink-900/95 to-transparent pl-6 pr-2 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-            <button
-              type="button"
-              title="Rename this chat"
-              onClick={() => startRename(s)}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
+          <div className="absolute inset-y-0 right-0 flex items-center rounded-r-lg pr-2 transition-opacity lg:pointer-events-none lg:opacity-0 lg:group-hover:pointer-events-auto lg:group-hover:opacity-100 lg:focus-within:pointer-events-auto lg:focus-within:opacity-100">
             <button
               type="button"
               title="More chat actions"
@@ -255,6 +266,8 @@ export default function ChatSidebar({
   return (
     <aside id="chat-sessions" aria-label="Chats" className="flex h-full w-full shrink-0 flex-col overflow-hidden border-r border-ink-800 bg-ink-900">
       <div className="space-y-2 p-3">
+        {generatingTitleFor && <p role="status" className="text-xs text-ink-400">Generating chat title…</p>}
+        {titleError && <p role="alert" className="text-xs text-bad">{titleError}</p>}
         <Button
           type="button"
           variant="outline"
@@ -410,15 +423,35 @@ export default function ChatSidebar({
         <div
           ref={menuRef}
           role="menu"
-          aria-label={`Actions for ${sessionMenu.session.title ?? titles[sessionMenu.session.id] ?? `Session ${sessionMenu.session.id.slice(-6)}`}`}
+          aria-label={`Actions for ${chatTitle(sessionMenu.session.id, sessionMenu.session.title, titles[sessionMenu.session.id])}`}
           className="fixed z-50 min-w-[150px] rounded-lg border border-ink-700 bg-ink-900 p-1 text-[12px] shadow-float"
           style={{ top: sessionMenu.top, right: sessionMenu.right }}
         >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={generatingTitleFor === sessionMenu.session.id}
+            onClick={() => { closeSessionMenu(); startRename(sessionMenu.session) }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-200 transition-colors hover:bg-ink-500/[0.10] disabled:opacity-50"
+          >
+            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+            Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            autoFocus
+            disabled={generatingTitleFor !== null}
+            onClick={() => { void generateTitle(sessionMenu.session.id) }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-200 transition-colors hover:bg-ink-500/[0.10] disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            Regenerate title
+          </button>
           {sessionMenu.session.status === 'active' && (
             <button
               type="button"
               role="menuitem"
-              autoFocus
               onClick={() => { closeSessionMenu(); onEnd(sessionMenu.session.id) }}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-200 transition-colors hover:bg-ink-500/[0.10] hover:text-warn"
             >
@@ -429,7 +462,6 @@ export default function ChatSidebar({
           <button
             type="button"
             role="menuitem"
-            autoFocus={sessionMenu.session.status !== 'active'}
             onClick={() => { closeSessionMenu(); setPurgeTarget(sessionMenu.session) }}
             className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-bad transition-colors hover:bg-bad-soft"
           >
@@ -443,7 +475,7 @@ export default function ChatSidebar({
         open={purgeTarget !== null}
         danger
         title="Delete this chat permanently?"
-        message={`“${purgeTarget?.title ?? (purgeTarget ? titles[purgeTarget.id] : '') ?? `Session ${purgeTarget?.id.slice(-6) ?? ''}`}” and its entire transcript will be deleted. This cannot be undone.`}
+        message={`“${purgeTarget ? chatTitle(purgeTarget.id, purgeTarget.title, titles[purgeTarget.id]) : ''}” and its entire transcript will be deleted. This cannot be undone.`}
         confirmLabel="Delete permanently"
         onConfirm={() => {
           if (purgeTarget) onDelete(purgeTarget.id)

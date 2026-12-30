@@ -317,6 +317,15 @@ export async function renameSession(sessionId: string, title: string): Promise<v
   await throwIfNotOk(res)
 }
 
+export async function regenerateSessionTitle(sessionId: string): Promise<string> {
+  const res = await apiFetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/title/regenerate`, {
+    method: 'POST',
+    headers: await authHeaders(),
+  })
+  await throwIfNotOk(res)
+  return ((await res.json()) as { title: string }).title
+}
+
 /** PATCH /api/workspaces/:id/title — owner-scoped project display name. 204 on success. */
 export async function renameWorkspace(workspaceId: string, title: string): Promise<void> {
   const res = await apiFetch(`${API_BASE}/api/workspaces/${encodeURIComponent(workspaceId)}/title`, {

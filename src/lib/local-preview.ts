@@ -326,6 +326,15 @@ export async function localPreviewFetch(input: RequestInfo | URL, init?: Request
       savePreviewData()
       return empty()
     }
+    if (parts[3] === 'title' && parts[4] === 'regenerate' && method === 'POST') {
+      const userMessage = (transcripts[id] ?? []).slice().reverse().find(message => message.role === 'user')
+      if (!userMessage) return json({ error: 'This chat has no usable user messages' }, 400)
+      const content = String((JSON.parse(userMessage.content_json) as { content?: string }).content ?? '').trim()
+      if (!content) return json({ error: 'This chat has no usable user messages' }, 400)
+      session.title = content.replace(/\s+/g, ' ').slice(0, 60).trim()
+      savePreviewData()
+      return json({ title: session.title })
+    }
     if (parts[3] === 'title' && method === 'PATCH') {
       session.title = String(body(init).title ?? '')
       savePreviewData()

@@ -357,7 +357,7 @@ function Header({
   const segments = pathname.split('/').filter(Boolean)
   const section = breadcrumbMap[segments[0] ?? ''] ?? 'Chat'
   const isDetail = segments.length > 1
-  const hasSessionTabs = segments[0] === 'chat' && segments.length > 1
+  const hasSessionTabs = segments[0] === 'chat'
   const title = titleOverride ?? section
 
   return (
