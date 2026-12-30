@@ -3,7 +3,7 @@ import { ArrowDown, Bot, ChevronRight, Folder, FolderOpen, MessageSquare, Pencil
 import { Link, useSearchParams } from 'react-router-dom'
 import { Card, PageHeader, Skeleton } from '../../components/Primitives'
 import StatusBadge from '../../components/StatusBadge'
-import { NativeSelect } from '../../components/ui/native-select'
+import { Select } from '../../components/ui/select'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { getWorkspace, listAgents, listOwnedWorkspaces, listSessions, renameWorkspace, type OwnedWorkspace } from '../../lib/chat-api'
@@ -173,9 +173,13 @@ export default function WorkspacesPage() {
             <>
               <label className="block text-xs font-medium text-ink-300 lg:hidden">
                 Select project
-                <NativeSelect className="mt-1.5 w-full bg-ink-900 text-sm" value={selected?.key} onChange={event => setSelectedKey(event.target.value)}>
-                  {projects.map(project => <option key={project.key} value={project.key}>{project.title}</option>)}
-                </NativeSelect>
+                <Select
+                  ariaLabel="Select project"
+                  className="mt-1.5 w-full bg-ink-900 text-sm"
+                  value={selected?.key ?? ''}
+                  options={projects.map(project => ({ value: project.key, label: project.title }))}
+                  onChange={setSelectedKey}
+                />
               </label>
               <label className="relative mb-3 hidden shrink-0 lg:block">
                 <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-ink-400" aria-hidden="true" />

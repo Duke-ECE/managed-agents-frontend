@@ -14,7 +14,7 @@ import { BrandMark, useAuth } from '../components/AuthProvider'
 import { signOut } from '../lib/auth'
 import { fetchMe } from '../lib/chat-api'
 import { localPreviewEnabled } from '../lib/local-preview'
-import { NativeSelect } from '../components/ui/native-select'
+import { Select } from '../components/ui/select'
 import { DOCS_URL } from '../lib/navigation'
 import {
   SESSION_VIEWS, sessionViewFromSearch, sessionViewSearch, type SessionView,
@@ -35,6 +35,12 @@ const navItems: NavItem[] = [
   { to: '/sessions', label: 'Sessions', icon: MessagesSquare },
   { to: '/agents', label: 'Agents', icon: Bot },
   { to: '/keys', label: 'API Keys', icon: KeyRound },
+]
+
+const THEME_OPTIONS = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
 ]
 
 const breadcrumbMap: Record<string, string> = {
@@ -382,19 +388,16 @@ function Header({
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-3">
-          <div className="flex h-9 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-850 px-2.5 text-ink-300 transition-colors hover:border-ink-500">
-            {theme === 'system' ? <Monitor className="h-4 w-4" aria-hidden /> : theme === 'dark' ? <Moon className="h-4 w-4" aria-hidden /> : <Sun className="h-4 w-4" aria-hidden />}
-            <NativeSelect
-              aria-label="Theme"
-              value={theme}
-              onChange={(event) => onSelectTheme(event.target.value as Theme)}
-              className="h-full border-0 bg-transparent px-0 font-medium text-ink-200"
-            >
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </NativeSelect>
-          </div>
+          <Select
+            ariaLabel="Theme"
+            value={theme}
+            options={THEME_OPTIONS}
+            onChange={(value) => onSelectTheme(value as Theme)}
+            leadingIcon={theme === 'system' ? <Monitor className="h-4 w-4 text-ink-300" aria-hidden /> : theme === 'dark' ? <Moon className="h-4 w-4 text-ink-300" aria-hidden /> : <Sun className="h-4 w-4 text-ink-300" aria-hidden />}
+            className="h-9 px-2.5 font-medium text-ink-200"
+            align="end"
+            menuClassName="w-36"
+          />
 
         </div>
       </div>

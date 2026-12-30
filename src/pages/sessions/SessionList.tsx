@@ -8,7 +8,7 @@ import DataTable, { type Column } from '../../components/DataTable'
 import StatusBadge from '../../components/StatusBadge'
 import { PageHeader, Card, EmptyState, TableSkeleton } from '../../components/Primitives'
 import { Button } from '../../components/ui/button'
-import { NativeSelect } from '../../components/ui/native-select'
+import { Select } from '../../components/ui/select'
 import { Input } from '../../components/ui/input'
 import { timeAgo, cn } from '../../utils/format'
 
@@ -173,13 +173,12 @@ export default function SessionList() {
           ))}
         </div>
         <div className="flex items-center gap-2">
-          <NativeSelect
-            aria-label="Time range"
+          <Select
+            ariaLabel="Time range"
             value={timeFilter}
-            onChange={e => setTimeFilter(e.target.value)}
-          >
-            {TIME_RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}
-          </NativeSelect>
+            options={TIME_RANGES.map(({ key, label }) => ({ value: key, label }))}
+            onChange={setTimeFilter}
+          />
         </div>
         <span className="w-full text-[12px] text-ink-400 sm:ml-auto sm:w-auto">{query.trim() && hasMore && !loadMoreError ? 'Searching all sessions…' : `${sorted.length} ${sorted.length === 1 ? 'session' : 'sessions'}`}</span>
       </div>

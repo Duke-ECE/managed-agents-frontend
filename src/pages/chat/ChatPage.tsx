@@ -8,7 +8,7 @@ import {
 import {
   AlertTriangle, Bot, Boxes, Eye, Loader2, PanelLeftOpen, ShieldCheck,
 } from 'lucide-react'
-import { NativeSelect } from '../../components/ui/native-select'
+import { Select } from '../../components/ui/select'
 import { cn } from '../../utils/format'
 import ChatSidebar from './ChatSidebar'
 import Composer from './Composer'
@@ -934,6 +934,17 @@ export default function ChatPage() {
     </span>
   ) : null
 
+  const agentOptions = (agents ?? []).map((agent) => {
+    // platform_default templates need platform-LLM access; without it they
+    // would 403 on send — disable them in the picker.
+    const gated = platformBlocked && agent.llm_mode === 'platform_default'
+    const label =
+      agent.name +
+      (isPlatform(agent) ? ' (built-in)' : '') +
+      (gated ? ' — use a custom key or ask an admin' : '')
+    return { value: agent.id, label, disabled: gated }
+  })
+
   const agentControl = routeId ? (
     activeAgentName ? (
       <span
@@ -945,34 +956,20 @@ export default function ChatPage() {
       </span>
     ) : agentsLoadingChip
   ) : agents === null ? agentsLoadingChip : agents.length > 0 ? (
-    <label className="relative inline-flex h-7 min-w-0 items-center rounded-full border border-ink-700 bg-ink-850 pl-7 pr-1 transition-colors focus-within:border-accent hover:border-ink-500">
-      <Bot className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-vio" aria-hidden="true" />
-      <NativeSelect
-        value={selectedAgentId}
-        onChange={(e) => {
-          setSelectedAgentId(e.target.value)
-          rememberAgentId(e.target.value)
-        }}
-        aria-label="Agent for the new chat"
-        className="h-7 max-w-[220px] border-0 bg-transparent pl-0 pr-6 text-[11px] text-ink-200 focus:border-0"
-      >
-        <option value="" disabled>Select an agent…</option>
-        {agents.map((a) => {
-          // platform_default templates need platform-LLM access;
-          // without it they would 403 on send — disable them.
-          const gated = platformBlocked && a.llm_mode === 'platform_default'
-          const label =
-            a.name +
-            (isPlatform(a) ? ' (built-in)' : '') +
-            (gated ? ' — use a custom key or ask an admin' : '')
-          return (
-            <option key={a.id} value={a.id} disabled={gated}>
-              {label}
-            </option>
-          )
-        })}
-      </NativeSelect>
-    </label>
+    <Select
+      ariaLabel="Agent for the new chat"
+      value={selectedAgentId}
+      options={agentOptions}
+      placeholder="Select an agent…"
+      onChange={(value) => {
+        setSelectedAgentId(value)
+        rememberAgentId(value)
+      }}
+      leadingIcon={<Bot className="h-3.5 w-3.5 shrink-0 text-vio" aria-hidden="true" />}
+      className="h-7 max-w-[220px] rounded-full px-2.5 text-[11px] text-ink-300"
+      menuClassName="w-80 max-w-[85vw]"
+      side="top"
+    />
   ) : null
 
   const startSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1043,29 +1040,26 @@ export default function ChatPage() {
       Permission…
     </span>
   ) : (
-    <label
+    <Select
+      ariaLabel="File access for this chat"
       title={permissionTitle}
-      className="relative inline-flex h-7 min-w-0 items-center rounded-full border border-ink-700 bg-ink-850 pl-7 pr-1 transition-colors focus-within:border-accent hover:border-ink-500"
-    >
-      {permissionSaving ? (
-        <Loader2 className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 animate-spin text-ink-400" aria-hidden="true" />
-      ) : currentPermissionMode === 'read-only' ? (
-        <Eye className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-info" aria-hidden="true" />
-      ) : (
-        <ShieldCheck className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-good" aria-hidden="true" />
-      )}
-      <NativeSelect
-        value={currentPermissionMode}
-        onChange={(event) => { void changePermission(event.target.value as PermissionMode) }}
-        aria-label="File access for this chat"
-        disabled={permissionSaving || streaming || sessionEnded}
-        className="h-7 max-w-[150px] border-0 bg-transparent pl-0 pr-6 text-[11px] text-ink-200 focus:border-0 disabled:opacity-60"
-      >
-        {PERMISSION_OPTIONS.map((option) => (
-          <option key={option.value} value={option.value}>{option.label}</option>
-        ))}
-      </NativeSelect>
-    </label>
+      value={currentPermissionMode}
+      options={PERMISSION_OPTIONS.map(option => ({
+        value: option.value,
+        label: option.label,
+        description: option.description,
+      }))}
+      onChange={(value) => { void changePermission(value as PermissionMode) }}
+      leadingIcon={permissionSaving
+        ? <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-400" aria-hidden="true" />
+        : currentPermissionMode === 'read-only'
+          ? <Eye className="h-3.5 w-3.5 text-info" aria-hidden="true" />
+          : <ShieldCheck className="h-3.5 w-3.5 text-good" aria-hidden="true" />}
+      disabled={permissionSaving || streaming || sessionEnded}
+      className="h-7 max-w-[160px] rounded-full px-2.5 text-[11px] text-ink-300"
+      menuClassName="w-72"
+      side="top"
+    />
   )
 
   const composerContext: ReactNode = agentControl || projectControl || permissionControl

@@ -11,7 +11,7 @@ import DataTable, { type Column } from '../../components/DataTable'
 import StatusBadge from '../../components/StatusBadge'
 import { PageHeader, Card, EmptyState, TableSkeleton } from '../../components/Primitives'
 import { Button } from '../../components/ui/button'
-import { NativeSelect } from '../../components/ui/native-select'
+import { Select } from '../../components/ui/select'
 import { Input } from '../../components/ui/input'
 import { formatDateTime, timeAgo } from '../../utils/format'
 
@@ -22,6 +22,14 @@ const labelCls =
   'mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-400'
 
 type RoleChoice = 'guest' | 'member' | 'admin'
+
+const ROLE_OPTIONS = [
+  { value: 'guest', label: 'guest' },
+  { value: 'member', label: 'member' },
+  { value: 'admin', label: 'admin' },
+]
+
+const INVITE_ROLE_OPTIONS = ROLE_OPTIONS.filter(option => option.value !== 'guest')
 
 /**
  * Platform LLM access control — lists every registered user and lets an
@@ -104,17 +112,14 @@ export default function AdminPage() {
     {
       key: 'role', header: 'Role',
       render: (u) => (
-        <NativeSelect
-          aria-label={`Role for ${u.email}`}
+        <Select
+          ariaLabel={`Role for ${u.email}`}
           value={u.role}
+          options={ROLE_OPTIONS}
           disabled={pendingEmail === u.email}
-          onChange={(e) => void changeRole(u, e.target.value as RoleChoice)}
-          className="h-8 rounded-lg border border-ink-700 bg-ink-850 px-2 text-[12px] text-ink-100 transition-colors focus:border-accent focus:outline-none disabled:opacity-50"
-        >
-          <option value="guest">guest</option>
-          <option value="member">member</option>
-          <option value="admin">admin</option>
-        </NativeSelect>
+          onChange={(value) => void changeRole(u, value as RoleChoice)}
+          className="h-8 px-2 text-[12px] text-ink-100"
+        />
       ),
     },
     {
@@ -163,14 +168,12 @@ export default function AdminPage() {
               </label>
               <label className="block">
                 <span className={labelCls}>Role</span>
-                <NativeSelect
+                <Select
                   value={role}
-                  onChange={(e) => setRole(e.target.value as 'admin' | 'member')}
+                  options={INVITE_ROLE_OPTIONS}
+                  onChange={(value) => setRole(value as 'admin' | 'member')}
                   className={inputCls}
-                >
-                  <option value="member">member</option>
-                  <option value="admin">admin</option>
-                </NativeSelect>
+                />
               </label>
               <Button type="submit" disabled={submitting}>
                 <UserPlus className="h-4 w-4" />
