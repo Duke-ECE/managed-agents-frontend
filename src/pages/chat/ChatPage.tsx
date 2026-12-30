@@ -2,7 +2,9 @@ import {
   useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent, type ReactNode,
 } from 'react'
-import { Link, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
+import {
+  Link, useLocation, useNavigate, useOutletContext, useParams, useSearchParams,
+} from 'react-router-dom'
 import {
   AlertTriangle, Bot, Boxes, Loader2, PanelLeftOpen, SendHorizontal, Square,
 } from 'lucide-react'
@@ -24,6 +26,7 @@ import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-cho
 import {
   readCachedSessionProjects, writeCachedSessionProjects, type SessionProject,
 } from '../../lib/session-projects'
+import { sessionViewFromSearch } from '../../lib/session-view'
 import { SwrCache, TRANSCRIPT_STORAGE_PREFIX } from './transcript-cache'
 import {
   ApiError,
@@ -179,6 +182,8 @@ export default function ChatPage() {
   const { id: routeId = null } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const location = useLocation()
+  const [searchParams] = useSearchParams()
+  const trajectoryView = routeId !== null && sessionViewFromSearch(searchParams) === 'trajectory'
   const { setHeaderTitle } = useOutletContext<{ setHeaderTitle: (title: string | null) => void }>()
 
   // /api/me capability flags. null = unknown (fetch failed or in flight) —
@@ -277,8 +282,11 @@ export default function ChatPage() {
       skipScrollRef.current = false
       return
     }
+    // Keep the chat scroll position while the Trajectory view covers it; when
+    // the Chat view returns, follow the latest turn again.
+    if (trajectoryView) return
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages])
+  }, [messages, trajectoryView])
 
   // Sidebar session list — first page only; "Load more" appends the rest.
   useEffect(() => {
@@ -678,6 +686,10 @@ export default function ChatPage() {
       if (!text || streaming || historyLoading || sessionEnded || sessionMissing || historyError) return
       // Every session runs an agent template — a fresh chat can't start without one.
       if (!routeId && !selectedAgentId) return
+      // Sending from the Trajectory tab returns to Chat so the new turn is visible.
+      if (trajectoryView && routeId) {
+        navigate(`/chat/${routeId}`, { replace: true, state: location.state })
+      }
       setSandboxStarting(false)
       const createdAt = new Date().toISOString()
       // The first tool use in a session is what creates (or wakes) its
@@ -846,7 +858,7 @@ export default function ChatPage() {
         abortRef.current = null
       }
     },
-    [routeId, selectedAgentId, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle],
+    [routeId, selectedAgentId, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, location.state],
   )
 
   // A fresh chat can send once an agent template is selected; an open session
@@ -995,10 +1007,9 @@ export default function ChatPage() {
       projectsState={projectsState}
     />
   ) : null
-  const trajectoryControl = routeId ? <SessionTrajectory key={`trajectory-${routeId}`} sessionId={routeId} /> : null
 
-  const composerContext: ReactNode = agentControl || projectControl || contextControl || trajectoryControl
-    ? <>{agentControl}{projectControl}{contextControl}{trajectoryControl}</>
+  const composerContext: ReactNode = agentControl || projectControl || contextControl
+    ? <>{agentControl}{projectControl}{contextControl}</>
     : undefined
 
   return (
@@ -1113,61 +1124,78 @@ export default function ChatPage() {
         )}
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Messages */}
-          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto py-2 pr-1">
-            {hasMoreHistory && !historyLoading && (
-              <div className="flex justify-center">
-                <button
-                  type="button"
-                  disabled={loadingEarlier}
-                  onClick={loadEarlier}
-                  className="flex h-7 items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-3 text-[11px] text-ink-400 transition-colors hover:text-ink-200 disabled:opacity-50"
-                >
-                  {loadingEarlier && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {loadingEarlier ? 'Loading…' : 'Load earlier messages'}
-                </button>
-              </div>
-            )}
-            {historyLoading && (
-              <div className="flex h-full items-center justify-center gap-2 text-[13px] text-ink-500">
-                <Loader2 className="h-4 w-4 animate-spin" /> Loading conversation…
-              </div>
-            )}
-            {!historyLoading && messages.length === 0 && !sessionMissing && !historyError && !sessionEnded && (
-              <div className="flex h-full flex-col items-center justify-center px-4 text-center">
-                <h3 className="font-display text-[15px] font-semibold text-ink-100">
-                  {newProjectDraft ? 'Start a new project' : 'Start a new chat'}
-                </h3>
-                <p className="mt-1 max-w-sm text-[13px] text-ink-400">
-                  {newProjectDraft
-                    ? 'Choose an agent and send your first message to create the project.'
-                    : ready
-                      ? 'Send a message below to start the conversation.'
-                      : noUsableAgent
-                        ? 'Create an agent with your own API key on the Agents page to start chatting.'
-                        : 'Choose an agent below to start chatting.'}
-                </p>
-              </div>
-            )}
-            {messageGroups.map((group) => group[0].role === 'tool' ? (
-              <ToolSteps
-                key={group[0].id}
-                messages={group}
-                sandboxStarting={sandboxStarting}
-                durationMs={turnTimings.durationByToolGroup.get(group[0].id)}
-              />
-            ) : (
-              group.map((msg) => (
-                <MessageBubble
-                  key={msg.id}
-                  msg={msg}
+          <div className="min-h-0 flex-1">
+            {/* Messages */}
+            <div
+              id={routeId ? 'session-panel-chat' : undefined}
+              role={routeId ? 'tabpanel' : undefined}
+              aria-labelledby={routeId ? 'session-tab-chat' : undefined}
+              className={cn('h-full space-y-6 overflow-y-auto py-2 pr-1', trajectoryView && 'hidden')}
+            >
+              {hasMoreHistory && !historyLoading && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    disabled={loadingEarlier}
+                    onClick={loadEarlier}
+                    className="flex h-7 items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-3 text-[11px] text-ink-400 transition-colors hover:text-ink-200 disabled:opacity-50"
+                  >
+                    {loadingEarlier && <Loader2 className="h-3 w-3 animate-spin" />}
+                    {loadingEarlier ? 'Loading…' : 'Load earlier messages'}
+                  </button>
+                </div>
+              )}
+              {historyLoading && (
+                <div className="flex h-full items-center justify-center gap-2 text-[13px] text-ink-500">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Loading conversation…
+                </div>
+              )}
+              {!historyLoading && messages.length === 0 && !sessionMissing && !historyError && !sessionEnded && (
+                <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+                  <h3 className="font-display text-[15px] font-semibold text-ink-100">
+                    {newProjectDraft ? 'Start a new project' : 'Start a new chat'}
+                  </h3>
+                  <p className="mt-1 max-w-sm text-[13px] text-ink-400">
+                    {newProjectDraft
+                      ? 'Choose an agent and send your first message to create the project.'
+                      : ready
+                        ? 'Send a message below to start the conversation.'
+                        : noUsableAgent
+                          ? 'Create an agent with your own API key on the Agents page to start chatting.'
+                          : 'Choose an agent below to start chatting.'}
+                  </p>
+                </div>
+              )}
+              {messageGroups.map((group) => group[0].role === 'tool' ? (
+                <ToolSteps
+                  key={group[0].id}
+                  messages={group}
                   sandboxStarting={sandboxStarting}
-                  durationMs={turnTimings.durationByAssistant.get(msg.id)}
-                  toolSteps={turnTimings.toolStepsByAssistant.get(msg.id) ?? 0}
+                  durationMs={turnTimings.durationByToolGroup.get(group[0].id)}
                 />
-              ))
-            ))}
-            <div ref={bottomRef} />
+              ) : (
+                group.map((msg) => (
+                  <MessageBubble
+                    key={msg.id}
+                    msg={msg}
+                    sandboxStarting={sandboxStarting}
+                    durationMs={turnTimings.durationByAssistant.get(msg.id)}
+                    toolSteps={turnTimings.toolStepsByAssistant.get(msg.id) ?? 0}
+                  />
+                ))
+              ))}
+              <div ref={bottomRef} />
+            </div>
+            {trajectoryView && routeId && (
+              <div
+                id="session-panel-trajectory"
+                role="tabpanel"
+                aria-labelledby="session-tab-trajectory"
+                className="h-full overflow-y-auto py-2 pr-1"
+              >
+                <SessionTrajectory key={`trajectory-${routeId}`} sessionId={routeId} />
+              </div>
+            )}
           </div>
 
           {noUsableAgent && (

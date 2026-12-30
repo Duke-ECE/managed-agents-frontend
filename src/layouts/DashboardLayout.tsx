@@ -1,5 +1,8 @@
-import { Suspense, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import {
+  Suspense, useEffect, useRef, useState, type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
+} from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   MessagesSquare, MessageSquare, House, Sun, Moon, Monitor, Loader2,
   PanelLeftOpen, PanelLeftClose, LogOut, ShieldCheck, Bot, KeyRound, BookOpen, ExternalLink, Box, Folder,
@@ -13,6 +16,9 @@ import { fetchMe } from '../lib/chat-api'
 import { localPreviewEnabled } from '../lib/local-preview'
 import { NativeSelect } from '../components/ui/native-select'
 import { DOCS_URL } from '../lib/navigation'
+import {
+  SESSION_VIEWS, sessionViewFromSearch, sessionViewSearch, type SessionView,
+} from '../lib/session-view'
 
 interface NavItem {
   to: string
@@ -40,6 +46,61 @@ const breadcrumbMap: Record<string, string> = {
   sandboxes: 'Sandbox',
   agents: 'Agents',
   keys: 'API Keys',
+}
+
+/** Session view tabs in the chat header. The active view lives in the URL so
+ * a refresh or shared link opens the same view. */
+function SessionViewTabs() {
+  const { pathname, state } = useLocation()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const active = sessionViewFromSearch(searchParams)
+
+  const selectView = (view: SessionView) => {
+    navigate({ pathname, search: sessionViewSearch(searchParams, view) }, { replace: true, state })
+  }
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, current: SessionView) => {
+    let next: SessionView | undefined
+    if (event.key === 'ArrowRight') next = current === 'chat' ? 'trajectory' : 'chat'
+    else if (event.key === 'ArrowLeft') next = current === 'trajectory' ? 'chat' : 'trajectory'
+    else if (event.key === 'Home') next = 'chat'
+    else if (event.key === 'End') next = 'trajectory'
+    if (!next) return
+    event.preventDefault()
+    selectView(next)
+    document.getElementById(`session-tab-${next}`)?.focus()
+  }
+
+  return (
+    <div className="flex h-10 shrink-0 items-center gap-6 px-4 sm:px-6" role="tablist" aria-label="Session views">
+      {SESSION_VIEWS.map((view) => {
+        const selected = view.id === active
+        return (
+          <button
+            key={view.id}
+            id={`session-tab-${view.id}`}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            aria-controls={`session-panel-${view.id}`}
+            tabIndex={selected ? 0 : -1}
+            onClick={() => selectView(view.id)}
+            onKeyDown={(event) => handleKeyDown(event, view.id)}
+            className={cn(
+              'relative flex h-10 items-center text-[13px] font-medium transition-colors',
+              selected ? 'text-accent' : 'text-ink-400 hover:text-ink-100',
+            )}
+          >
+            {view.label}
+            {selected && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-accent" aria-hidden="true" />
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 const adminNavItems: NavItem[] = [
@@ -290,50 +351,54 @@ function Header({
   const segments = pathname.split('/').filter(Boolean)
   const section = breadcrumbMap[segments[0] ?? ''] ?? 'Chat'
   const isDetail = segments.length > 1
+  const hasSessionTabs = segments[0] === 'chat' && segments.length > 1
   const title = titleOverride ?? section
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-ink-800/70 px-4 sm:px-6">
-      {/* Sidebar toggle — the top-left "□" control */}
-      <button
-        onClick={onToggleSidebar}
-        title={open ? 'Close sidebar' : 'Open sidebar'}
-        className={cn(
-          'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-all duration-200',
-          open
-            ? 'bg-ink-500/[0.08] text-accent hover:bg-ink-500/[0.14]'
-            : 'text-ink-300 hover:bg-ink-500/[0.08] hover:text-accent',
-        )}
-      >
-        {open ? <PanelLeftClose className="h-[18px] w-[18px]" /> : <PanelLeftOpen className="h-[18px] w-[18px]" />}
-      </button>
+    <header className="flex shrink-0 flex-col border-b border-ink-800/70">
+      <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
+        {/* Sidebar toggle — the top-left "□" control */}
+        <button
+          onClick={onToggleSidebar}
+          title={open ? 'Close sidebar' : 'Open sidebar'}
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-all duration-200',
+            open
+              ? 'bg-ink-500/[0.08] text-accent hover:bg-ink-500/[0.14]'
+              : 'text-ink-300 hover:bg-ink-500/[0.08] hover:text-accent',
+          )}
+        >
+          {open ? <PanelLeftClose className="h-[18px] w-[18px]" /> : <PanelLeftOpen className="h-[18px] w-[18px]" />}
+        </button>
 
-      <div className="flex min-w-0 items-center gap-2 text-[13px]">
-        <span className="truncate font-display text-[15px] font-semibold tracking-tight text-ink-50" title={titleOverride ?? undefined}>{title}</span>
-        {!titleOverride && isDetail && (
-          <>
-            <span className="text-ink-500">/</span>
-            <span className="truncate font-mono text-[12px] text-ink-300">{segments[1]}</span>
-          </>
-        )}
-      </div>
-
-      <div className="ml-auto flex shrink-0 items-center gap-3">
-        <div className="flex h-9 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-850 px-2.5 text-ink-300 transition-colors hover:border-ink-500">
-          {theme === 'system' ? <Monitor className="h-4 w-4" aria-hidden /> : theme === 'dark' ? <Moon className="h-4 w-4" aria-hidden /> : <Sun className="h-4 w-4" aria-hidden />}
-          <NativeSelect
-            aria-label="Theme"
-            value={theme}
-            onChange={(event) => onSelectTheme(event.target.value as Theme)}
-            className="h-full border-0 bg-transparent px-0 font-medium text-ink-200"
-          >
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </NativeSelect>
+        <div className="flex min-w-0 items-center gap-2 text-[13px]">
+          <span className="truncate font-display text-[15px] font-semibold tracking-tight text-ink-50" title={titleOverride ?? undefined}>{title}</span>
+          {!titleOverride && isDetail && (
+            <>
+              <span className="text-ink-500">/</span>
+              <span className="truncate font-mono text-[12px] text-ink-300">{segments[1]}</span>
+            </>
+          )}
         </div>
 
+        <div className="ml-auto flex shrink-0 items-center gap-3">
+          <div className="flex h-9 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-850 px-2.5 text-ink-300 transition-colors hover:border-ink-500">
+            {theme === 'system' ? <Monitor className="h-4 w-4" aria-hidden /> : theme === 'dark' ? <Moon className="h-4 w-4" aria-hidden /> : <Sun className="h-4 w-4" aria-hidden />}
+            <NativeSelect
+              aria-label="Theme"
+              value={theme}
+              onChange={(event) => onSelectTheme(event.target.value as Theme)}
+              className="h-full border-0 bg-transparent px-0 font-medium text-ink-200"
+            >
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </NativeSelect>
+          </div>
+
+        </div>
       </div>
+      {hasSessionTabs && <SessionViewTabs />}
     </header>
   )
 }
