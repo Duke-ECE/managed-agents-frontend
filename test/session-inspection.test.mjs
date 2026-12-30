@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   extractRecordedSessionContext, extractTurnContexts, hasInjectedContext, instructionStatusLabel,
-  mergeInjectedContext, toolParametersText,
+  toolParametersText,
 } from '../src/lib/session-context.ts'
 import { trajectoryFromTranscript } from '../src/lib/session-trajectory.ts'
 
@@ -62,7 +62,7 @@ test('recorded context reads tool definitions and workspace instruction state', 
   assert.match(toolParametersText({ type: 'object' }), /"type": "object"/)
 })
 
-test('per-turn context snapshots are cumulative and preserve instructions state', () => {
+test('per-turn context snapshots contain only that turn\'s recorded changes', () => {
   const contexts = extractTurnContexts([
     { seq: 1, role: 'system', content_json: JSON.stringify({ content: 'first prompt' }), created_at: T0 },
     { seq: 2, role: 'tools', content_json: JSON.stringify({ tools: [{ name: 'bash', description: 'Run a command', parameters: { type: 'object' } }] }), created_at: T0 },
@@ -85,20 +85,24 @@ test('per-turn context snapshots are cumulative and preserve instructions state'
   assert.ok(!JSON.stringify(first).includes('secret'))
 
   const second = contexts.get(8)
-  assert.equal(second.systemPrompt.content, 'first prompt')
-  assert.equal(second.modelConfig.model, 'm1')
-  // Latest instruction record replaces the prior state but keeps other
-  // context inherited from the session head.
+  // Unchanged base context is not repeated on the next turn.
+  assert.equal(second.systemPrompt, undefined)
+  assert.equal(second.modelConfig, undefined)
+  assert.equal(second.toolDefinitions.length, 0)
+  // Only the new instruction state was recorded for this turn.
   assert.deepEqual(second.contextEntries.map(entry => [entry.label, entry.status, entry.content]), [
     ['AGENTS.md', 'missing', ''],
   ])
+  assert.equal(hasInjectedContext(second), false)
 
   assert.ok(hasInjectedContext(first))
-  const merged = mergeInjectedContext(first, { toolDefinitions: [], contextEntries: [second.contextEntries[0]] })
-  assert.equal(merged.systemPrompt.content, 'first prompt')
-  assert.equal(merged.modelConfig.model, 'm1')
-  assert.deepEqual(merged.toolDefinitions.map(tool => tool.name), ['bash'])
-  assert.equal(merged.contextEntries[0].status, 'missing')
+
+  const unchanged = extractTurnContexts([
+    { seq: 1, role: 'user', content_json: '{"content":"hi"}', created_at: T0 },
+    { seq: 2, role: 'assistant', content_json: '{"content":"hello"}', created_at: T1 },
+    { seq: 3, role: 'user', content_json: '{"content":"again"}', created_at: T2 },
+  ])
+  assert.equal(hasInjectedContext(unchanged.get(3)), false)
 })
 
 test('trajectory groups turns with tool steps and measured durations', () => {

@@ -66,24 +66,30 @@ function ContextEntryRow({ entry }: { entry: RecordedExtraContext }) {
 /** Full injected-context view for one turn: system prompt, instruction and
  * other context records, tool definitions, and the frozen model config. */
 export function InjectedContextDetails({ context }: { context: InjectedContextSnapshot }) {
-  const instructionEntries = context.contextEntries.filter((entry) => entry.status !== undefined)
-  const otherEntries = context.contextEntries.filter((entry) => entry.status === undefined)
+  const systemPrompt = context.systemPrompt?.content.trim() ? context.systemPrompt : undefined
+  const instructionEntries = context.contextEntries
+    .filter((entry) => entry.status !== undefined && entry.content.trim() !== '')
+  const otherEntries = context.contextEntries
+    .filter((entry) => entry.status === undefined && entry.content.trim() !== '')
   const modelConfig = context.modelConfig
   const modelText = [
     modelConfig?.model ? `Model: ${modelConfig.model}` : '',
     modelConfig?.baseUrl ? `Endpoint: ${modelConfig.baseUrl}` : '',
   ].filter(Boolean).join('\n')
+  const entryRows = [...instructionEntries, ...otherEntries]
   return (
     <div className="space-y-1.5">
-      {context.systemPrompt && (
-        <ContextPromptRow label="System prompt" content={context.systemPrompt.content} />
+      {systemPrompt && (
+        <ContextPromptRow label="System prompt" content={systemPrompt.content} />
       )}
-      {instructionEntries.map((entry) => (
-        <ContextEntryRow key={`instruction-${entry.label}`} entry={entry} />
-      ))}
-      {otherEntries.map((entry) => (
-        <ContextEntryRow key={`context-${entry.label}`} entry={entry} />
-      ))}
+      {entryRows.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="px-1 text-[10px] font-medium uppercase tracking-wider text-ink-500">Context injection</p>
+          {entryRows.map((entry) => (
+            <ContextEntryRow key={`${entry.status ? 'instruction' : 'context'}-${entry.label}`} entry={entry} />
+          ))}
+        </div>
+      )}
       {context.toolDefinitions.length > 0 && (
         <details className="group rounded-lg border border-ink-800 bg-ink-850/40">
           <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-lg px-2.5 py-2 text-[12px] text-ink-200 hover:bg-ink-500/[0.05]">
@@ -108,17 +114,23 @@ export function InjectedContextDetails({ context }: { context: InjectedContextSn
 /** Completed-turn process disclosure: `Completed in …` opens the context that
  * was injected for that turn, matching the harness-style trace. */
 export default function TurnProcess({
-  durationMs, context, defaultOpen = false, loading = false,
+  durationMs, context, defaultOpen = false,
 }: {
   durationMs?: number
   context?: InjectedContextSnapshot
   defaultOpen?: boolean
-  loading?: boolean
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const id = useId()
   const available = hasInjectedContext(context)
   if (durationMs === undefined && !available) return null
+  if (!available) {
+    return (
+      <div className="max-w-[800px]">
+        <span className="text-[11px] text-ink-500">Completed in {formatRunDuration(durationMs!)}</span>
+      </div>
+    )
+  }
   return (
     <div className="max-w-[800px]">
       <button
@@ -138,15 +150,8 @@ export default function TurnProcess({
         />
       </button>
       {open && (
-        <div id={id} className="mt-1.5 space-y-1.5 rounded-xl border border-ink-800 bg-ink-900/40 p-2">
-          <p className="px-1 text-[10px] font-medium uppercase tracking-wider text-ink-500">Context injection</p>
-          {available && context ? (
-            <InjectedContextDetails context={context} />
-          ) : (
-            <p className="px-1 text-[11px] text-ink-500">
-              {loading ? 'Loading injected context…' : 'No injected context recorded for this turn.'}
-            </p>
-          )}
+        <div id={id} className="mt-1.5 rounded-xl border border-ink-800 bg-ink-900/40 p-2">
+          <InjectedContextDetails context={context!} />
         </div>
       )}
     </div>

@@ -148,7 +148,7 @@ export default function SessionTrajectory({ sessionId }: { sessionId: string }) 
                         className="h-3.5 w-3.5 shrink-0 text-ink-500 transition-transform group-open/context:rotate-90"
                         aria-hidden="true"
                       />
-                      <span className="font-medium">Context injection</span>
+                      <span className="font-medium">Injected context</span>
                     </summary>
                     <div className="border-t border-ink-800 p-2">
                       <InjectedContextDetails context={turn.context} />

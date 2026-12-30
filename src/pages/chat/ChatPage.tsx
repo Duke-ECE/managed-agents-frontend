@@ -22,7 +22,7 @@ import {
   computeTurnTimings, describeTurnStatus, groupMessages, transcriptToMessages, appendToolEvent, turnText,
   type ChatMessage, type ToolEventItem,
 } from '../../lib/chat-timeline'
-import { extractTurnContexts, hasInjectedContext, mergeInjectedContext } from '../../lib/session-context'
+import { extractTurnContexts, hasInjectedContext } from '../../lib/session-context'
 import { rememberWorkspace, type WorkspaceChoice } from '../../lib/workspace-choices'
 import {
   readCachedSessionProjects, writeCachedSessionProjects, type SessionProject,
@@ -217,8 +217,6 @@ export default function ChatPage() {
     ? (sessions?.find(session => session.id === routeId)?.title || titles[routeId] || '')
     : ''
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  /** Live user turn whose persisted context is being refreshed after `done`. */
-  const [contextPendingFor, setContextPendingFor] = useState<number | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [hasMoreHistory, setHasMoreHistory] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
@@ -461,7 +459,6 @@ export default function ChatPage() {
     loadedSeqsRef.current = new Set()
     loadedTurnsRef.current = []
     oldestSeqRef.current = null
-    setContextPendingFor(null)
     if (!routeId) {
       setMessages([])
       setHasMoreHistory(false)
@@ -501,8 +498,6 @@ export default function ChatPage() {
         // mid-session may not contain them. Backfill contexts for this view
         // from one full-transcript read without changing the message window.
         if (page.has_more) {
-          const lastUserFresh = [...fresh].reverse().find((message) => message.role === 'user')
-          if (lastUserFresh && !lastUserFresh.context) setContextPendingFor(lastUserFresh.id)
           void getTranscript(routeId, { limit: 0 }).then((full) => {
             if (cancelled) return
             const contexts = extractTurnContexts(full.messages)
@@ -513,10 +508,6 @@ export default function ChatPage() {
             }))
           }).catch(() => {
             // The visible window remains usable without the context backfill.
-          }).finally(() => {
-            if (!cancelled) {
-              setContextPendingFor((pending) => (pending === lastUserFresh?.id ? null : pending))
-            }
           })
         }
         const firstUser = turns.find((t) => t.role === 'user')
@@ -564,35 +555,34 @@ export default function ChatPage() {
 
   /**
    * Live turns arrive without context metadata. After `done`, append-turn is
-   * fire-and-forget, so retry the transcript briefly and attach the latest
-   * persisted context snapshot to the user message of this turn.
+   * fire-and-forget, so retry the transcript briefly and attach the context
+   * records written for this turn to its user message.
    */
   const refreshCompletedTurnContext = useCallback(async (sid: string, userId: number, content: string) => {
-    const previousContext = [...messagesRef.current].reverse()
-      .find((message) => message.role === 'user' && message.id !== userId)?.context
     for (let attempt = 0; attempt < 6; attempt++) {
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, attempt * 150))
       if (currentRoute.current !== sid) break
       try {
-        const page = await getTranscript(sid, { limit: 20 })
-        const lastUser = [...page.messages].reverse().find((turn) => turn.role === 'user')
-        if (!lastUser || turnText(lastUser.content_json) !== content) continue
-        let update = extractTurnContexts(page.messages).get(lastUser.seq)
-        if (!previousContext) {
-          const full = await getTranscript(sid, { limit: 0 })
-          const fullUpdate = extractTurnContexts(full.messages).get(lastUser.seq)
-          if (fullUpdate) update = fullUpdate
+        let messages = (await getTranscript(sid, { limit: 20 })).messages
+        let lastUser = [...messages].reverse().find((turn) => turn.role === 'user')
+        if ((!lastUser || turnText(lastUser.content_json) !== content) && attempt === 5) {
+          messages = (await getTranscript(sid, { limit: 0 })).messages
+          lastUser = [...messages].reverse().find((turn) => turn.role === 'user')
         }
+        if (!lastUser || turnText(lastUser.content_json) !== content) continue
+        // If the window starts exactly at the user record, its preceding
+        // context records may have been cut; read the full transcript.
+        if (messages[0]?.seq === lastUser.seq) {
+          messages = (await getTranscript(sid, { limit: 0 })).messages
+        }
+        const update = extractTurnContexts(messages).get(lastUser.seq)
         setMessages((current) => {
-          const index = current.findIndex((message) => message.id === userId)
-          if (index < 0) return current
           const lastUserLocal = [...current].reverse().find((message) => message.role === 'user')
           if (lastUserLocal?.id !== userId) return current
-          const previous = previousContext
-            ?? [...current.slice(0, index)].reverse().find((message) => message.role === 'user')?.context
-          const merged = mergeInjectedContext(previous, update)
           return current.map((message) => (
-            message.id === userId && merged ? { ...message, context: merged } : message
+            message.id === userId && update && hasInjectedContext(update)
+              ? { ...message, context: update }
+              : message
           ))
         })
         break
@@ -600,7 +590,6 @@ export default function ChatPage() {
         // Retry: the completed turn may not be persisted yet.
       }
     }
-    setContextPendingFor((pending) => (pending === userId ? null : pending))
   }, [])
 
   const newChat = useCallback(() => {
@@ -858,7 +847,6 @@ export default function ChatPage() {
               case 'done':
                 completed = true
                 setSandboxStarting(false)
-                setContextPendingFor(userMsg.id)
                 patch((m) => ({
                   ...m, done: true, usage: (data as DonePayload) ?? null, createdAt: new Date().toISOString(),
                 }))
@@ -1242,7 +1230,6 @@ export default function ChatPage() {
                       durationMs={turnTimings.durationByUser.get(msg.id)}
                       context={msg.context}
                       defaultOpen={msg.id === latestUserId}
-                      loading={contextPendingFor === msg.id}
                     />
                   </div>
                 ) : (

@@ -159,9 +159,10 @@ function readContextEntry(turn: TranscriptMessage): RecordedExtraContext | undef
 }
 
 /**
- * Map each user turn to the cumulative injected context in effect for it.
- * Context records precede the user record of the turn they affect. Later
- * records replace earlier ones; the config's API key is never included.
+ * Map each user turn to the context that was newly recorded or changed for
+ * that turn. Context records precede the user record they affect; unchanged
+ * base context is not repeated on later turns. The config's API key is never
+ * included.
  */
 export function extractTurnContexts(turns: TranscriptMessage[]): Map<number, InjectedContextSnapshot> {
   const contexts = new Map<number, InjectedContextSnapshot>()
@@ -169,12 +170,19 @@ export function extractTurnContexts(turns: TranscriptMessage[]): Map<number, Inj
   let modelConfig: RecordedModelConfig | undefined
   let toolDefinitions: RecordedToolDefinition[] = []
   const contextEntries = new Map<string, RecordedExtraContext>()
-  const snapshot = (): InjectedContextSnapshot => ({
-    ...(systemPrompt ? { systemPrompt } : {}),
-    ...(modelConfig ? { modelConfig } : {}),
-    toolDefinitions: toolDefinitions.slice(),
-    contextEntries: [...contextEntries.values()],
-  })
+  const takeSnapshot = (): InjectedContextSnapshot => {
+    const snapshot: InjectedContextSnapshot = {
+      ...(systemPrompt ? { systemPrompt } : {}),
+      ...(modelConfig ? { modelConfig } : {}),
+      toolDefinitions: toolDefinitions.slice(),
+      contextEntries: [...contextEntries.values()],
+    }
+    systemPrompt = undefined
+    modelConfig = undefined
+    toolDefinitions = []
+    contextEntries.clear()
+    return snapshot
+  }
   for (const turn of turns) {
     if (turn.role === 'system') {
       systemPrompt = { ...readSystemPrompt(turn), update: Boolean(systemPrompt) }
@@ -193,40 +201,16 @@ export function extractTurnContexts(turns: TranscriptMessage[]): Map<number, Inj
       if (entry) contextEntries.set(entry.label, entry)
       continue
     }
-    if (turn.role === 'user') contexts.set(turn.seq, snapshot())
+    if (turn.role === 'user') contexts.set(turn.seq, takeSnapshot())
   }
   return contexts
 }
 
 export function hasInjectedContext(context: InjectedContextSnapshot | undefined): boolean {
   if (!context) return false
-  return Boolean(context.systemPrompt || context.modelConfig
-    || context.toolDefinitions.length > 0 || context.contextEntries.length > 0)
-}
-
-/**
- * Overlay context records from a recent partial transcript on top of the
- * previous turn's snapshot. Runtime only records context when it changes, so
- * a window that starts after the session head may contain only the updates;
- * unchanged system/tools/config/instructions come from the prior snapshot.
- */
-export function mergeInjectedContext(
-  base: InjectedContextSnapshot | undefined,
-  update: InjectedContextSnapshot | undefined,
-): InjectedContextSnapshot | undefined {
-  if (!base) return update
-  if (!update) return base
-  const entries = new Map(base.contextEntries.map((entry) => [entry.label, entry]))
-  for (const entry of update.contextEntries) entries.set(entry.label, entry)
-  const merged: InjectedContextSnapshot = {
-    toolDefinitions: update.toolDefinitions.length > 0 ? update.toolDefinitions : base.toolDefinitions,
-    contextEntries: [...entries.values()],
-  }
-  const systemPrompt = update.systemPrompt ?? base.systemPrompt
-  if (systemPrompt) merged.systemPrompt = systemPrompt
-  const modelConfig = update.modelConfig ?? base.modelConfig
-  if (modelConfig) merged.modelConfig = modelConfig
-  return merged
+  return Boolean(context.systemPrompt?.content.trim() || context.modelConfig
+    || context.toolDefinitions.length > 0
+    || context.contextEntries.some((entry) => entry.content.trim() !== ''))
 }
 
 /**
