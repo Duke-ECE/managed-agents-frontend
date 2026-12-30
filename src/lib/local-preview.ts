@@ -135,6 +135,8 @@ const keys: PreviewKey[] = [
   { id: '00000000-0000-4000-8000-000000000001', name: 'Demo integration', prefix: 'ma_sk_8f1a3c2d', created_at: ago(2) },
 ]
 
+let titleProvider: { base_url: string; model: string; api_key: string } | null = null
+
 const DATA_KEY = 'managed-agents.local-preview-data'
 if (localPreviewEnabled) {
   try {
@@ -144,19 +146,21 @@ if (localPreviewEnabled) {
       transcripts?: Record<string, PreviewMessage[]>
       users?: typeof users
       keys?: PreviewKey[]
+      titleProvider?: typeof titleProvider
     } | null
     if (saved?.agents) agents.splice(0, agents.length, ...saved.agents)
     if (saved?.sessions) sessions.splice(0, sessions.length, ...saved.sessions)
     if (saved?.transcripts) Object.assign(transcripts, saved.transcripts)
     if (saved?.users) users.splice(0, users.length, ...saved.users)
     if (saved?.keys) keys.splice(0, keys.length, ...saved.keys)
+    if (saved?.titleProvider !== undefined) titleProvider = saved.titleProvider
   } catch {
     // Corrupt preview fixtures fall back to the sample set above.
   }
 }
 
 function savePreviewData(): void {
-  sessionStorage.setItem(DATA_KEY, JSON.stringify({ agents, sessions, transcripts, users, keys }))
+  sessionStorage.setItem(DATA_KEY, JSON.stringify({ agents, sessions, transcripts, users, keys, titleProvider }))
 }
 
 const json = (data: unknown, status = 200) => Response.json(data, { status })
@@ -214,6 +218,30 @@ export async function localPreviewFetch(input: RequestInfo | URL, init?: Request
   if (parts[1] === 'admin' && parts[2] === 'members' && parts[3] && method === 'DELETE') {
     const user = users.find(item => item.email === decodeURIComponent(parts[3]))
     if (user) user.role = 'guest'
+    savePreviewData()
+    return empty()
+  }
+  if (path === '/api/admin/llm-providers/title' && method === 'GET') {
+    return json({
+      configured: titleProvider !== null,
+      base_url: titleProvider?.base_url ?? '',
+      model: titleProvider?.model ?? '',
+      has_api_key: Boolean(titleProvider?.api_key),
+    })
+  }
+  if (path === '/api/admin/llm-providers/title' && method === 'PUT') {
+    const data = body(init)
+    const baseUrl = String(data.base_url ?? '').trim()
+    const model = String(data.model ?? '').trim()
+    const key = String(data.api_key ?? '').trim() || titleProvider?.api_key || ''
+    if (!baseUrl || !model) return json({ error: 'base_url and model are required' }, 400)
+    if (!key) return json({ error: 'api_key is required' }, 400)
+    titleProvider = { base_url: baseUrl, model, api_key: key }
+    savePreviewData()
+    return json({ configured: true, base_url: baseUrl, model, has_api_key: true })
+  }
+  if (path === '/api/admin/llm-providers/title' && method === 'DELETE') {
+    titleProvider = null
     savePreviewData()
     return empty()
   }

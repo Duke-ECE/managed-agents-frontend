@@ -432,6 +432,48 @@ export async function listAdminUsers(): Promise<AdminUser[]> {
   return data.users ?? []
 }
 
+// Platform title-generation provider (/api/admin/llm-providers/title — 403 for
+// non-admins). It is optional: when unset, automatic chat titles keep using
+// the chat's own model. The API key is write-only; reads expose has_api_key.
+export interface TitleProvider {
+  configured: boolean
+  base_url: string
+  model: string
+  has_api_key: boolean
+}
+
+export interface TitleProviderInput {
+  base_url: string
+  model: string
+  api_key: string
+}
+
+export async function getTitleProvider(): Promise<TitleProvider> {
+  const res = await apiFetch(`${API_BASE}/api/admin/llm-providers/title`, {
+    headers: await authHeaders(),
+  })
+  await throwIfNotOk(res)
+  return (await res.json()) as TitleProvider
+}
+
+export async function saveTitleProvider(input: TitleProviderInput): Promise<TitleProvider> {
+  const res = await apiFetch(`${API_BASE}/api/admin/llm-providers/title`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify(input),
+  })
+  await throwIfNotOk(res)
+  return (await res.json()) as TitleProvider
+}
+
+export async function clearTitleProvider(): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/admin/llm-providers/title`, {
+    method: 'DELETE',
+    headers: await authHeaders(),
+  })
+  await throwIfNotOk(res)
+}
+
 export async function removeMember(email: string): Promise<void> {
   const res = await apiFetch(`${API_BASE}/api/admin/members/${encodeURIComponent(email)}`, {
     method: 'DELETE',

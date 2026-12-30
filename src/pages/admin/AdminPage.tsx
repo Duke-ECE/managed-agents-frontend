@@ -2,15 +2,21 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ShieldCheck, ShieldX, UserPlus } from 'lucide-react'
 import {
   ApiError,
+  clearTitleProvider,
+  getTitleProvider,
   listAdminUsers,
   removeMember,
+  saveTitleProvider,
   upsertMember,
   type AdminUser,
+  type TitleProvider,
 } from '../../lib/chat-api'
 import DataTable, { type Column } from '../../components/DataTable'
 import StatusBadge from '../../components/StatusBadge'
+import ConfirmDialog from '../../components/ConfirmDialog'
 import { PageHeader, Card, EmptyState, TableSkeleton } from '../../components/Primitives'
 import { Button } from '../../components/ui/button'
+import { Badge } from '../../components/ui/badge'
 import { Select } from '../../components/ui/select'
 import { Input } from '../../components/ui/input'
 import { formatDateTime, timeAgo } from '../../utils/format'
@@ -47,6 +53,16 @@ export default function AdminPage() {
   const [formError, setFormError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [pendingEmail, setPendingEmail] = useState<string | null>(null)
+  const [provider, setProvider] = useState<TitleProvider | null>(null)
+  const [providerLoading, setProviderLoading] = useState(true)
+  const [providerError, setProviderError] = useState<string | null>(null)
+  const [providerBaseUrl, setProviderBaseUrl] = useState('')
+  const [providerModel, setProviderModel] = useState('')
+  const [providerApiKey, setProviderApiKey] = useState('')
+  const [providerBusy, setProviderBusy] = useState(false)
+  const [providerFormError, setProviderFormError] = useState<string | null>(null)
+  const [providerMessage, setProviderMessage] = useState<string | null>(null)
+  const [confirmRemoveProvider, setConfirmRemoveProvider] = useState(false)
 
   const load = useCallback(async () => {
     setLoadError(null)
@@ -61,7 +77,24 @@ export default function AdminPage() {
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  const loadProvider = useCallback(async () => {
+    setProviderLoading(true)
+    setProviderError(null)
+    try {
+      const next = await getTitleProvider()
+      setProvider(next)
+      setProviderBaseUrl(next.base_url)
+      setProviderModel(next.model)
+      setProviderApiKey('')
+    } catch (err) {
+      setProvider(null)
+      setProviderError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setProviderLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void load(); void loadProvider() }, [load, loadProvider])
 
   const addMember = async (e: FormEvent) => {
     e.preventDefault()
@@ -94,6 +127,49 @@ export default function AdminPage() {
       })
     } finally {
       setPendingEmail(null)
+    }
+  }
+
+  const saveProvider = async (e: FormEvent) => {
+    e.preventDefault()
+    setProviderFormError(null)
+    setProviderMessage(null)
+    setProviderBusy(true)
+    try {
+      const saved = await saveTitleProvider({
+        base_url: providerBaseUrl.trim(),
+        model: providerModel.trim(),
+        api_key: providerApiKey.trim(),
+      })
+      setProvider(saved)
+      setProviderBaseUrl(saved.base_url)
+      setProviderModel(saved.model)
+      setProviderApiKey('')
+      setProviderError(null)
+      setProviderMessage('Saved. Automatic chat titles now use this provider.')
+    } catch (err) {
+      setProviderFormError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setProviderBusy(false)
+    }
+  }
+
+  const removeProvider = async () => {
+    setProviderFormError(null)
+    setProviderMessage(null)
+    setProviderBusy(true)
+    try {
+      await clearTitleProvider()
+      setProvider({ configured: false, base_url: '', model: '', has_api_key: false })
+      setProviderBaseUrl('')
+      setProviderModel('')
+      setProviderApiKey('')
+      setProviderMessage('Removed. Automatic chat titles use the chat model again.')
+    } catch (err) {
+      setProviderFormError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setProviderBusy(false)
+      setConfirmRemoveProvider(false)
     }
   }
 
@@ -152,6 +228,113 @@ export default function AdminPage() {
         />
       ) : (
         <>
+          {/* Optional platform model used only for automatic chat titles */}
+          <Card className="mb-4 p-5 animate-fade-up">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-[15px] font-semibold text-ink-100">Title generation provider</h2>
+                  {provider && (
+                    <Badge variant={provider.configured ? 'default' : 'secondary'}>
+                      {provider.configured ? 'Configured' : 'Not configured'}
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-1.5 max-w-3xl text-[12px] leading-relaxed text-ink-400">
+                  Optional model used only for automatic chat titles; chat replies keep their own model. When unset,
+                  automatic titles use the chat model. The title request includes only the user message used to
+                  generate that title.
+                </p>
+              </div>
+              {provider?.configured && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={providerBusy}
+                  onClick={() => setConfirmRemoveProvider(true)}
+                >
+                  Remove
+                </Button>
+              )}
+            </div>
+
+            {providerLoading ? (
+              <p className="mt-4 text-[12px] text-ink-400">Loading title provider…</p>
+            ) : providerError ? (
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <p role="alert" className="rounded-lg border border-bad-line bg-bad-soft px-3 py-2 text-[12px] text-bad">
+                  {providerError}
+                </p>
+                <Button type="button" variant="outline" size="sm" onClick={() => void loadProvider()}>
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <form
+                onSubmit={saveProvider}
+                className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,1fr)_auto] xl:items-end"
+              >
+                <label className="block">
+                  <span className={labelCls}>Base URL</span>
+                  <Input
+                    type="url"
+                    required
+                    autoComplete="off"
+                    value={providerBaseUrl}
+                    onChange={(e) => setProviderBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1"
+                  />
+                </label>
+                <label className="block">
+                  <span className={labelCls}>Model</span>
+                  <Input
+                    type="text"
+                    required
+                    autoComplete="off"
+                    value={providerModel}
+                    onChange={(e) => setProviderModel(e.target.value)}
+                    placeholder="deepseek-chat"
+                  />
+                </label>
+                <label className="block">
+                  <span className={labelCls}>API key</span>
+                  <Input
+                    type="password"
+                    required={!provider?.has_api_key}
+                    autoComplete="new-password"
+                    value={providerApiKey}
+                    onChange={(e) => setProviderApiKey(e.target.value)}
+                    placeholder={provider?.has_api_key ? 'Leave blank to keep the stored key' : 'sk-…'}
+                  />
+                </label>
+                <Button
+                  type="submit"
+                  className="w-full xl:w-auto"
+                  disabled={
+                    providerBusy
+                    || !providerBaseUrl.trim()
+                    || !providerModel.trim()
+                    || (!provider?.has_api_key && !providerApiKey.trim())
+                  }
+                >
+                  {providerBusy ? 'Saving…' : provider?.configured ? 'Save changes' : 'Add provider'}
+                </Button>
+              </form>
+            )}
+
+            {providerFormError && (
+              <p role="alert" className="mt-3 rounded-lg border border-bad-line bg-bad-soft px-3 py-2 text-[12px] text-bad animate-fade-in">
+                {providerFormError}
+              </p>
+            )}
+            {providerMessage && (
+              <p role="status" className="mt-3 rounded-lg border border-good-line bg-good-soft px-3 py-2 text-[12px] text-good animate-fade-in">
+                {providerMessage}
+              </p>
+            )}
+          </Card>
+
           {/* Pre-grant access before a user's first login */}
           <Card className="mb-4 p-5 animate-fade-up">
             <form onSubmit={addMember} className="flex flex-wrap items-end gap-4">
@@ -208,6 +391,16 @@ export default function AdminPage() {
               />
             )}
           </Card>
+
+          <ConfirmDialog
+            open={confirmRemoveProvider}
+            title="Remove title generation provider?"
+            message="Automatic chat titles will fall back to each chat's own model. Chat replies are unchanged."
+            confirmLabel="Remove provider"
+            danger
+            onConfirm={() => void removeProvider()}
+            onCancel={() => setConfirmRemoveProvider(false)}
+          />
         </>
       )}
     </div>
