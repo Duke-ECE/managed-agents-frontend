@@ -1,4 +1,5 @@
 import type { Session } from '@supabase/supabase-js'
+import { needsTitleProviderKey, restorePreviewTitleProvider, type PreviewTitleProvider } from './title-provider-settings'
 
 /** A sample-data mode for the Vite dev server on this computer only. */
 export const localPreviewEnabled =
@@ -135,7 +136,7 @@ const keys: PreviewKey[] = [
   { id: '00000000-0000-4000-8000-000000000001', name: 'Demo integration', prefix: 'ma_sk_8f1a3c2d', created_at: ago(2) },
 ]
 
-let titleProvider: { base_url: string; model: string; api_key: string } | null = null
+let titleProvider: PreviewTitleProvider | null = null
 
 const DATA_KEY = 'managed-agents.local-preview-data'
 if (localPreviewEnabled) {
@@ -146,14 +147,17 @@ if (localPreviewEnabled) {
       transcripts?: Record<string, PreviewMessage[]>
       users?: typeof users
       keys?: PreviewKey[]
-      titleProvider?: typeof titleProvider
+      titleProvider?: Parameters<typeof restorePreviewTitleProvider>[0]
     } | null
     if (saved?.agents) agents.splice(0, agents.length, ...saved.agents)
     if (saved?.sessions) sessions.splice(0, sessions.length, ...saved.sessions)
     if (saved?.transcripts) Object.assign(transcripts, saved.transcripts)
     if (saved?.users) users.splice(0, users.length, ...saved.users)
     if (saved?.keys) keys.splice(0, keys.length, ...saved.keys)
-    if (saved?.titleProvider !== undefined) titleProvider = saved.titleProvider
+    if (saved?.titleProvider !== undefined) {
+      titleProvider = restorePreviewTitleProvider(saved.titleProvider)
+      if (saved.titleProvider && 'api_key' in saved.titleProvider) savePreviewData()
+    }
   } catch {
     // Corrupt preview fixtures fall back to the sample set above.
   }
@@ -226,17 +230,18 @@ export async function localPreviewFetch(input: RequestInfo | URL, init?: Request
       configured: titleProvider !== null,
       base_url: titleProvider?.base_url ?? '',
       model: titleProvider?.model ?? '',
-      has_api_key: Boolean(titleProvider?.api_key),
+      has_api_key: titleProvider?.has_api_key ?? false,
     })
   }
   if (path === '/api/admin/llm-providers/title' && method === 'PUT') {
     const data = body(init)
     const baseUrl = String(data.base_url ?? '').trim()
     const model = String(data.model ?? '').trim()
-    const key = String(data.api_key ?? '').trim() || titleProvider?.api_key || ''
     if (!baseUrl || !model) return json({ error: 'base_url and model are required' }, 400)
-    if (!key) return json({ error: 'api_key is required' }, 400)
-    titleProvider = { base_url: baseUrl, model, api_key: key }
+    if (needsTitleProviderKey(titleProvider, baseUrl) && !String(data.api_key ?? '').trim()) {
+      return json({ error: 'api_key is required for a new or changed base URL' }, 400)
+    }
+    titleProvider = { base_url: baseUrl, model, has_api_key: true }
     savePreviewData()
     return json({ configured: true, base_url: baseUrl, model, has_api_key: true })
   }

@@ -11,6 +11,7 @@ import {
   type AdminUser,
   type TitleProvider,
 } from '../../lib/chat-api'
+import { needsTitleProviderKey } from '../../lib/title-provider-settings'
 import DataTable, { type Column } from '../../components/DataTable'
 import StatusBadge from '../../components/StatusBadge'
 import ConfirmDialog from '../../components/ConfirmDialog'
@@ -59,6 +60,7 @@ export default function AdminPage() {
   const [providerBaseUrl, setProviderBaseUrl] = useState('')
   const [providerModel, setProviderModel] = useState('')
   const [providerApiKey, setProviderApiKey] = useState('')
+  const providerKeyRequired = needsTitleProviderKey(provider, providerBaseUrl)
   const [providerBusy, setProviderBusy] = useState(false)
   const [providerFormError, setProviderFormError] = useState<string | null>(null)
   const [providerMessage, setProviderMessage] = useState<string | null>(null)
@@ -301,11 +303,11 @@ export default function AdminPage() {
                   <span className={labelCls}>API key</span>
                   <Input
                     type="password"
-                    required={!provider?.has_api_key}
+                    required={providerKeyRequired}
                     autoComplete="new-password"
                     value={providerApiKey}
                     onChange={(e) => setProviderApiKey(e.target.value)}
-                    placeholder={provider?.has_api_key ? 'Leave blank to keep the stored key' : 'sk-…'}
+                    placeholder={providerKeyRequired ? 'Enter a key for this URL' : 'Leave blank to keep the stored key'}
                   />
                 </label>
                 <Button
@@ -315,7 +317,7 @@ export default function AdminPage() {
                     providerBusy
                     || !providerBaseUrl.trim()
                     || !providerModel.trim()
-                    || (!provider?.has_api_key && !providerApiKey.trim())
+                    || (providerKeyRequired && !providerApiKey.trim())
                   }
                 >
                   {providerBusy ? 'Saving…' : provider?.configured ? 'Save changes' : 'Add provider'}
