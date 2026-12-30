@@ -26,6 +26,7 @@ export default function ChatSidebar({
   hasMore,
   loadingMore,
   onNew,
+  onNewInProject,
   onSelect,
   onEnd,
   onRename,
@@ -48,6 +49,8 @@ export default function ChatSidebar({
   hasMore: boolean
   loadingMore: boolean
   onNew: () => void
+  /** start a new chat preselecting this project */
+  onNewInProject: (id: string, title: string) => void
   onSelect: (id: string) => void
   onEnd: (id: string) => void
   /** rename; an empty title is a no-op and never reaches here */
@@ -137,6 +140,9 @@ export default function ChatSidebar({
   const renderSession = (s: SessionRecord) => {
     const active = s.id === activeId
     const renaming = renamingId === s.id
+    const label = s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`
+    const ended = s.status !== 'active'
+    const rowTitle = `${label} · ${timeAgo(s.last_active || s.created_at)}${ended ? ' · ended' : ''}`
     return (
       <div
         key={s.id}
@@ -151,7 +157,7 @@ export default function ChatSidebar({
             type="text"
             autoFocus
             value={renameDraft}
-            aria-label={`Chat name for ${s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`}`}
+            aria-label={`Chat name for ${label}`}
             onChange={(e) => setRenameDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') commitRename(s.id)
@@ -164,16 +170,17 @@ export default function ChatSidebar({
           <button
             type="button"
             onClick={() => onSelect(s.id)}
-            title={s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`}
+            title={rowTitle}
             className="min-w-0 flex-1 px-3 py-2 text-left"
           >
             <div className={cn('truncate text-[13px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
-              {s.title ?? titles[s.id] ?? `Session ${s.id.slice(-6)}`}
+              {label}
             </div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-500">
-              {s.status !== 'active' && <span className="rounded border border-ink-700 px-1 text-[9px] uppercase">ended</span>}
-              <span>{timeAgo(s.last_active || s.created_at)}</span>
-            </div>
+            {ended && (
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-500">
+                <span className="rounded border border-ink-700 px-1 text-[9px] uppercase">ended</span>
+              </div>
+            )}
           </button>
         )}
         {!renaming && (
@@ -308,15 +315,26 @@ export default function ChatSidebar({
                                 {group.sessions.length}
                               </span>
                             </button>
-                            <button
-                              type="button"
-                              aria-label={`Rename project ${group.title}`}
-                              title="Rename project"
-                              onClick={() => startProjectRename(group)}
-                              className="absolute right-2 flex h-6 w-6 items-center justify-center rounded-md bg-ink-900 text-ink-500 opacity-0 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200 focus-visible:opacity-100 group-hover/project:opacity-100"
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            <div className="pointer-events-none absolute inset-y-0 right-2 flex items-center gap-0.5 rounded-r-lg bg-gradient-to-l from-ink-900 via-ink-900/95 to-transparent pl-6 opacity-0 transition-opacity group-hover/project:pointer-events-auto group-hover/project:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                              <button
+                                type="button"
+                                aria-label={`New chat in ${group.title}`}
+                                title="New chat in this project"
+                                onClick={() => onNewInProject(group.id, group.title)}
+                                className="flex h-6 w-6 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200"
+                              >
+                                <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Rename project ${group.title}`}
+                                title="Rename project"
+                                onClick={() => startProjectRename(group)}
+                                className="flex h-6 w-6 items-center justify-center rounded-md text-ink-500 transition-all hover:bg-ink-500/[0.10] hover:text-ink-200"
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
                         )}
                         {expanded && !renaming && (

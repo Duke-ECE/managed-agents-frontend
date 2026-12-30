@@ -556,9 +556,10 @@ export default function ChatPage() {
     setHistoryError(null)
   }, [location.key, navigate, routeId])
 
-  function newChatInWorkspace(id: string) {
-    rememberWorkspace(workspaceOwner, id, sessionTitle)
-    navigate('/chat', { state: { workspace: { id, label: sessionTitle || `Project ${id.slice(0, 8)}` } } })
+  function newChatInWorkspace(id: string, label?: string) {
+    const title = label ?? sessionTitle
+    rememberWorkspace(workspaceOwner, id, title)
+    navigate('/chat', { state: { workspace: { id, label: title || `Project ${id.slice(0, 8)}` } } })
   }
 
   const endChat = useCallback(
@@ -1038,6 +1039,7 @@ export default function ChatPage() {
           hasMore={sessionsHasMore}
           loadingMore={sessionsLoadingMore}
           onNew={() => { newChat(); setMobileSessionsOpen(false) }}
+          onNewInProject={(id, title) => { newChatInWorkspace(id, title); setMobileSessionsOpen(false) }}
           onSelect={(sid) => { navigate(`/chat/${sid}`); setMobileSessionsOpen(false) }}
           onEnd={endChat}
           onRename={renameChat}
