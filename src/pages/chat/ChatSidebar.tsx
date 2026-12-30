@@ -208,22 +208,20 @@ export default function ChatSidebar({
               else if (e.key === 'Escape') setRenamingId(null)
             }}
             onBlur={() => commitRename(s.id)}
-            className="mx-2 my-1.5 h-7 min-w-0 flex-1 border-accent px-2 text-[12px]"
+            className="mx-2 my-1 h-7 min-w-0 flex-1 border-accent px-2 text-[12px]"
           />
         ) : (
           <button
             type="button"
             onClick={() => onSelect(s.id)}
             title={rowTitle}
-            className="min-w-0 flex-1 px-3 py-2 text-left"
+            className="flex h-9 min-w-0 flex-1 items-center gap-2 px-3 text-left"
           >
-            <div className={cn('truncate text-[13px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
+            <div className={cn('min-w-0 flex-1 truncate text-[13px] font-medium', active ? 'text-ink-50' : 'text-ink-200')}>
               {label}
             </div>
             {ended && (
-              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-500">
-                <span className="rounded border border-ink-700 px-1 text-[9px] uppercase">ended</span>
-              </div>
+              <span className="shrink-0 rounded border border-ink-700 px-1 text-[9px] uppercase text-ink-500">ended</span>
             )}
           </button>
         )}
@@ -313,7 +311,7 @@ export default function ChatSidebar({
                     return (
                       <div key={group.id} className="mb-1">
                         {renaming ? (
-                          <div className="flex items-center gap-1.5 rounded-lg px-3 py-1.5">
+                          <div className="flex h-9 items-center gap-1.5 rounded-lg px-3">
                             <Folder className="h-3.5 w-3.5 shrink-0 text-ink-400" aria-hidden="true" />
                             <Input
                               type="text"
@@ -337,7 +335,7 @@ export default function ChatSidebar({
                               aria-expanded={expanded}
                               title={expanded ? `Collapse ${group.title}` : `Expand ${group.title}`}
                               onClick={() => toggleProject(group.id)}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-[12px] font-medium text-ink-300 transition-colors hover:bg-ink-500/[0.07] hover:text-ink-100"
+                              className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-3 text-left text-[12px] font-medium text-ink-300 transition-colors hover:bg-ink-500/[0.07] hover:text-ink-100"
                             >
                               <ChevronRight
                                 className={cn(
