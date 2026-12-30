@@ -88,6 +88,7 @@ type PreviewSession = {
   title: string
   llm_model: string
   agent_id: string
+  permission_mode?: 'read-only' | 'workspace-write'
   created_at: string
   last_active: string
   ended_at?: string
@@ -95,11 +96,11 @@ type PreviewSession = {
 
 const sessions: PreviewSession[] = [
   { id: 'preview-session-1', user_id: 'local-preview-user', status: 'active', title: 'Inspect workspace',
-    llm_model: 'Platform default', agent_id: builtInId, created_at: ago(1), last_active: ago(0.1) },
+    llm_model: 'Platform default', agent_id: builtInId, permission_mode: 'workspace-write', created_at: ago(1), last_active: ago(0.1) },
   { id: 'preview-session-2', user_id: 'local-preview-user', status: 'active', title: 'Summarize meeting notes',
-    llm_model: 'Platform default', agent_id: 'preview-agent-research', created_at: ago(3), last_active: ago(2) },
+    llm_model: 'Platform default', agent_id: 'preview-agent-research', permission_mode: 'read-only', created_at: ago(3), last_active: ago(2) },
   { id: 'preview-session-3', user_id: 'local-preview-user', status: 'ended', title: 'Earlier conversation',
-    llm_model: 'Platform default', agent_id: builtInId, created_at: ago(7), last_active: ago(6), ended_at: ago(6) },
+    llm_model: 'Platform default', agent_id: builtInId, permission_mode: 'workspace-write', created_at: ago(7), last_active: ago(6), ended_at: ago(6) },
 ]
 
 type PreviewMessage = { seq: number; role: string; content_json: string; created_at: string }
@@ -266,10 +267,16 @@ export async function localPreviewFetch(input: RequestInfo | URL, init?: Request
     const data = body(init)
     const id = `preview-session-${crypto.randomUUID()}`
     sessions.unshift({ id, user_id: 'local-preview-user', status: 'active', title: '',
-      llm_model: 'Platform default', agent_id: String(data.agent_id ?? builtInId), created_at: now, last_active: now })
+      llm_model: 'Platform default', agent_id: String(data.agent_id ?? builtInId),
+      permission_mode: data.permission_mode === 'read-only' ? 'read-only' : 'workspace-write',
+      created_at: now, last_active: now })
     transcripts[id] = []
     savePreviewData()
     return json({ session_id: id }, 201)
+  }
+  if (parts[1] === 'sessions' && parts[2] && parts.length === 3 && method === 'GET') {
+    const session = sessions.find(item => item.id === parts[2])
+    return session ? json({ session }) : json({ error: 'Session not found' }, 404)
   }
   if (parts[1] === 'sessions' && parts[2]) {
     const id = parts[2]
@@ -288,6 +295,12 @@ export async function localPreviewFetch(input: RequestInfo | URL, init?: Request
     }
     if (parts[3] === 'title' && method === 'PATCH') {
       session.title = String(body(init).title ?? '')
+      savePreviewData()
+      return empty()
+    }
+    if (parts[3] === 'permission' && method === 'PATCH') {
+      if (session.status === 'ended') return json({ error: 'session has ended' }, 410)
+      session.permission_mode = body(init).permission_mode === 'read-only' ? 'read-only' : 'workspace-write'
       savePreviewData()
       return empty()
     }

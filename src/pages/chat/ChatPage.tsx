@@ -6,13 +6,13 @@ import {
   Link, useLocation, useNavigate, useOutletContext, useParams, useSearchParams,
 } from 'react-router-dom'
 import {
-  AlertTriangle, Bot, Boxes, Loader2, PanelLeftOpen, SendHorizontal, Square,
+  AlertTriangle, Bot, Boxes, Eye, Loader2, PanelLeftOpen, ShieldCheck,
 } from 'lucide-react'
-import { Button } from '../../components/ui/button'
 import { NativeSelect } from '../../components/ui/native-select'
 import { cn } from '../../utils/format'
 import ChatSidebar from './ChatSidebar'
-import Markdown from './Markdown'
+import Composer from './Composer'
+import MessageBubble from './MessageBubble'
 import SessionTrajectory from './SessionTrajectory'
 import ToolSteps from './ToolSteps'
 import TurnProcess from './TurnProcess'
@@ -29,11 +29,13 @@ import {
 } from '../../lib/session-projects'
 import { sessionViewFromSearch, sessionViewSearch } from '../../lib/session-view'
 import { SwrCache, TRANSCRIPT_STORAGE_PREFIX } from './transcript-cache'
+import { transcriptWindow } from './transcript-window'
 import {
   ApiError,
   createSession,
   deleteSession,
   fetchMe,
+  getSessionRecord,
   getSandboxUsage,
   getTranscript,
   getWorkspace,
@@ -43,6 +45,7 @@ import {
   purgeSession,
   renameWorkspace,
   renameSession,
+  setSessionPermission,
   streamSessionMessage,
   PLATFORM_AGENT_ID,
   type AgentTemplate,
@@ -51,8 +54,11 @@ import {
   type MeInfo,
   type SessionRecord,
   type TextDeltaPayload,
-  type TranscriptMessage,
 } from '../../lib/chat-api'
+import {
+  DEFAULT_PERMISSION_MODE, PERMISSION_OPTIONS, normalizePermissionMode, permissionDescription,
+  type PermissionMode,
+} from '../../lib/permission'
 
 const SESSIONS_PAGE_SIZE = 50
 const HISTORY_PAGE_SIZE = 50
@@ -98,81 +104,6 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-/* ------------------------------ Conversation entries ------------------------------ */
-
-function SandboxBootDots() {
-  return (
-    <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-      {[0, 1, 2].map((index) => (
-        <span
-          key={index}
-          className="h-1 w-1 rounded-full bg-info animate-sandbox-boot"
-          style={{ animationDelay: `${index * 0.15}s` }}
-        />
-      ))}
-    </span>
-  )
-}
-
-function SandboxStarting({ announce = false }: { announce?: boolean }) {
-  return (
-    <span
-      role={announce ? 'status' : undefined}
-      className="inline-flex items-center gap-2"
-    >
-      <span className="flex h-7 w-7 items-center justify-center rounded-md border border-info-line bg-info-soft">
-        <Boxes className="h-4 w-4 text-info animate-sandbox-float" aria-hidden="true" />
-      </span>
-      <span className="flex items-center gap-1 text-[13px] text-info">
-        Starting sandbox
-        <SandboxBootDots />
-      </span>
-    </span>
-  )
-}
-
-function MessageBubble({ msg, sandboxStarting }: {
-  msg: ChatMessage
-  sandboxStarting: boolean
-}) {
-  if (msg.role === 'user') {
-    return (
-      <div className="flex justify-end">
-        <div className="max-w-[82%] rounded-2xl bg-accent/15 px-4 py-3">
-          <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ink-100">{msg.text}</p>
-        </div>
-      </div>
-    )
-  }
-
-  if (!msg.text && msg.done && !msg.error) return null
-
-  return (
-    <div className="max-w-[800px] py-1">
-      <div className="text-ink-100">
-        {msg.text && <Markdown text={msg.text} />}
-        {!msg.text && !msg.done && !msg.error && (
-          sandboxStarting ? (
-            <SandboxStarting announce />
-          ) : (
-            <p className="flex items-center gap-2 text-[13px] text-ink-500">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" /> thinking…
-            </p>
-          )
-        )}
-        {msg.error && (
-          <div className="mt-1 flex items-start gap-1.5 rounded-lg border border-bad-line bg-bad-soft px-2.5 py-1.5 text-[12px] text-bad">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{msg.error}</span>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-/* --------------------------------- Page --------------------------------- */
-
 export default function ChatPage() {
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false)
   const { id: routeId = null } = useParams<{ id: string }>()
@@ -192,6 +123,10 @@ export default function ChatPage() {
   // '' = nothing selected yet — every chat session runs an agent template, so
   // a fresh chat can't send until one is picked (see the default-pick below).
   const [selectedAgentId, setSelectedAgentId] = useState('')
+  const [selectedPermissionMode, setSelectedPermissionMode] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE)
+  const [permissionOverrides, setPermissionOverrides] = useState<Record<string, PermissionMode>>({})
+  const [permissionSaving, setPermissionSaving] = useState(false)
+  const [permissionError, setPermissionError] = useState('')
   const [draftWorkspace, setDraftWorkspace] = useState<{ key: string; choice: WorkspaceChoice | null }>()
   const newProjectDraft = !routeId && workspaceSharing && location.state?.newProject === true
   const selectedWorkspace = newProjectDraft ? null : draftWorkspace?.key === location.key
@@ -225,6 +160,11 @@ export default function ChatPage() {
   const [sessionEnded, setSessionEnded] = useState(false)
   const [sessionMissing, setSessionMissing] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
+  const sessionRecord = routeId ? sessions?.find(session => session.id === routeId) : undefined
+  const permissionKnown = !routeId || permissionOverrides[routeId] !== undefined || sessionRecord !== undefined
+  const currentPermissionMode: PermissionMode = routeId
+    ? (permissionOverrides[routeId] ?? normalizePermissionMode(sessionRecord?.permission_mode))
+    : selectedPermissionMode
 
   useEffect(() => {
     setHeaderTitle(newProjectDraft ? 'New project' : routeId ? (sessionTitle || 'Chat') : 'New chat')
@@ -243,6 +183,11 @@ export default function ChatPage() {
     document.body.style.removeProperty('cursor')
   }, [])
 
+  useEffect(() => {
+    setPermissionError('')
+    setPermissionSaving(false)
+  }, [routeId])
+
   const abortRef = useRef<AbortController | null>(null)
   const nextMsgId = useRef(1)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -256,12 +201,9 @@ export default function ChatPage() {
   const messagesRef = useRef<ChatMessage[]>([])
   // Set when the server answers 410/404/403 — never cache such a session.
   const sessionGoneRef = useRef(false)
-  // Transcript pagination for the open session: every seq already loaded
-  // (including tool turns folded into bubbles) and the smallest one, which
-  // becomes before_seq when paging backwards.
-  const loadedSeqsRef = useRef<Set<number>>(new Set())
-  const loadedTurnsRef = useRef<TranscriptMessage[]>([])
-  const oldestSeqRef = useRef<number | null>(null)
+  const historyRef = useRef(transcriptWindow([]))
+  const historyPageRef = useRef<AbortController | null>(null)
+  useEffect(() => () => historyPageRef.current?.abort(), [])
   // Per-session "older messages exist" — survives cache-hit revisits where
   // the revalidating fetch is discarded because local state moved ahead.
   const historyHasMoreRef = useRef<Record<string, boolean>>({})
@@ -296,6 +238,26 @@ export default function ChatPage() {
       .catch((err) => { if (!cancelled) setSessionsError(err instanceof Error ? err.message : String(err)) })
     return () => { cancelled = true }
   }, [])
+
+  // Deep links can target a session older than the first page. Fetch its
+  // record so the permission selector and agent chip use the real values
+  // instead of legacy defaults.
+  useEffect(() => {
+    if (!routeId || sessions === null || sessions.some(session => session.id === routeId)) return
+    let cancelled = false
+    getSessionRecord(routeId)
+      .then((record) => {
+        if (cancelled) return
+        setSessions((list) => {
+          if (!list || list.some(session => session.id === record.id)) return list ?? [record]
+          return [record, ...list]
+        })
+      })
+      .catch(() => {
+        // The transcript request reports a missing/foreign session.
+      })
+    return () => { cancelled = true }
+  }, [routeId, sessions])
 
   // The session list does not carry a workspace ID. The owner usage projection
   // does, so use it to group chats under their project in the sidebar. Cache
@@ -456,9 +418,10 @@ export default function ChatPage() {
     setSessionMissing(false)
     setHistoryError(null)
     sessionGoneRef.current = false
-    loadedSeqsRef.current = new Set()
-    loadedTurnsRef.current = []
-    oldestSeqRef.current = null
+    historyRef.current = transcriptWindow([])
+    historyPageRef.current?.abort()
+    historyPageRef.current = null
+    setLoadingEarlier(false)
     if (!routeId) {
       setMessages([])
       setHasMoreHistory(false)
@@ -488,9 +451,7 @@ export default function ChatPage() {
         const fresh = transcriptToMessages(turns, () => nextMsgId.current++)
         setMessages(fresh)
         cache.set(routeId, fresh)
-        loadedSeqsRef.current = new Set(turns.map((t) => t.seq))
-        loadedTurnsRef.current = turns
-        oldestSeqRef.current = turns.length > 0 ? turns[0].seq : null
+        historyRef.current = transcriptWindow(turns)
         historyHasMoreRef.current[routeId] = page.has_more
         setHasMoreHistory(page.has_more)
         // Context markers (system/tools/config/instructions) are recorded at
@@ -608,6 +569,30 @@ export default function ChatPage() {
     setHistoryError(null)
   }, [location.key, navigate, routeId])
 
+  const changePermission = useCallback(
+    async (mode: PermissionMode) => {
+      setPermissionError('')
+      if (!routeId) {
+        setSelectedPermissionMode(mode)
+        return
+      }
+      if (permissionSaving || streaming || sessionEnded || sessionMissing) return
+      setPermissionSaving(true)
+      try {
+        await setSessionPermission(routeId, mode)
+        setPermissionOverrides((current) => ({ ...current, [routeId]: mode }))
+        setSessions((list) => list?.map((session) =>
+          session.id === routeId ? { ...session, permission_mode: mode } : session
+        ) ?? list)
+      } catch (err) {
+        setPermissionError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setPermissionSaving(false)
+      }
+    },
+    [permissionSaving, routeId, sessionEnded, sessionMissing, streaming],
+  )
+
   function newChatInWorkspace(id: string, label?: string) {
     const title = label ?? sessionTitle
     rememberWorkspace(workspaceOwner, id, title)
@@ -656,18 +641,17 @@ export default function ChatPage() {
   // keeps the assembled history.
   const loadEarlier = useCallback(() => {
     if (!routeId || loadingEarlier || !hasMoreHistory) return
-    const beforeSeq = oldestSeqRef.current
-    if (beforeSeq == null) return
+    const beforeSeq = historyRef.current.beforeSeq
+    if (beforeSeq == null || historyPageRef.current) return
+    const request = new AbortController()
+    historyPageRef.current = request
     setLoadingEarlier(true)
-    getTranscript(routeId, { limit: HISTORY_PAGE_SIZE, beforeSeq })
+    getTranscript(routeId, { limit: HISTORY_PAGE_SIZE, beforeSeq, signal: request.signal })
       .then((page) => {
-        const older = page.messages.filter((t) => !loadedSeqsRef.current.has(t.seq))
-        for (const t of page.messages) loadedSeqsRef.current.add(t.seq)
-        if (older.length > 0) {
-          oldestSeqRef.current = older[0].seq // turns arrive ascending by seq
-          loadedTurnsRef.current = [...older, ...loadedTurnsRef.current]
+        if (request.signal.aborted || currentRoute.current !== routeId) return
+        if (historyRef.current.prepend(page.messages)) {
           const live = messagesRef.current.filter((msg) => msg.seq == null)
-          const merged = [...transcriptToMessages(loadedTurnsRef.current, () => nextMsgId.current++), ...live]
+          const merged = [...transcriptToMessages(historyRef.current.turns, () => nextMsgId.current++), ...live]
           skipScrollRef.current = true // prepending must not scroll to bottom
           setMessages(merged)
           cacheRef.current.set(routeId, merged)
@@ -676,7 +660,11 @@ export default function ChatPage() {
         setHasMoreHistory(page.has_more)
       })
       .catch(() => {}) // transient; the button stays for a retry
-      .finally(() => setLoadingEarlier(false))
+      .finally(() => {
+        if (historyPageRef.current !== request) return
+        historyPageRef.current = null
+        if (currentRoute.current === routeId) setLoadingEarlier(false)
+      })
   }, [routeId, loadingEarlier, hasMoreHistory])
 
   // User rename — empty titles never reach here (the sidebar no-ops them).
@@ -773,13 +761,18 @@ export default function ChatPage() {
           // First message of a fresh chat: create the session, then adopt its
           // id in the URL so refresh restores the conversation. The selected
           // agent template governs the session's LLM/prompt/tools.
-          const newId = await createSession({ agentId: selectedAgentId, workspaceId: workspaceSharing ? selectedWorkspace?.id : undefined })
+          const newId = await createSession({
+            agentId: selectedAgentId,
+            workspaceId: workspaceSharing ? selectedWorkspace?.id : undefined,
+            permissionMode: selectedPermissionMode,
+          })
           sid = newId
           createdIdRef.current = newId
           const now = new Date().toISOString()
           const record: SessionRecord = {
             id: newId, user_id: '', status: 'active',
             agent_id: selectedAgentId,
+            permission_mode: selectedPermissionMode,
             created_at: now, last_active: now,
           }
           setSessions((list) => [record, ...(list ?? [])])
@@ -857,15 +850,6 @@ export default function ChatPage() {
             }
           },
         })
-        // The stream ended without a done frame (connection dropped cleanly
-        // mid-turn) — whatever text streamed is not in the transcript.
-        patch((m) =>
-          m.done ? m : {
-            ...m, done: true, partial: m.text.length > 0 || m.tools.length > 0,
-            createdAt: new Date().toISOString(),
-          },
-        )
-        if (!completed) settleTools(false)
         if (completed) void refreshCompletedTurnContext(sid, userMsg.id, text)
         if (completed && workspaceSharing && workspaceOwner) {
           const title = routeId ? sessionTitle : text.slice(0, 40)
@@ -912,7 +896,7 @@ export default function ChatPage() {
         abortRef.current = null
       }
     },
-    [routeId, selectedAgentId, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, location.state, refreshCompletedTurnContext],
+    [routeId, selectedAgentId, selectedPermissionMode, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, location.state, refreshCompletedTurnContext],
   )
 
   // A fresh chat can send once an agent template is selected; an open session
@@ -1046,8 +1030,46 @@ export default function ChatPage() {
     <WorkspaceStatus key={routeId} sessionId={routeId} onNewChat={workspaceSharing ? newChatInWorkspace : undefined} />
   ) : null
 
-  const composerContext: ReactNode = agentControl || projectControl
-    ? <>{agentControl}{projectControl}</>
+  const permissionTitle = sessionEnded
+    ? 'This chat has ended.'
+    : streaming
+      ? 'Wait for the current turn to finish.'
+      : permissionSaving
+        ? 'Updating permission…'
+        : permissionDescription(currentPermissionMode)
+  const permissionControl = routeId && sessionMissing ? null : !permissionKnown ? (
+    <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-ink-700 bg-ink-850 px-2.5 text-[11px] text-ink-400">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      Permission…
+    </span>
+  ) : (
+    <label
+      title={permissionTitle}
+      className="relative inline-flex h-7 min-w-0 items-center rounded-full border border-ink-700 bg-ink-850 pl-7 pr-1 transition-colors focus-within:border-accent hover:border-ink-500"
+    >
+      {permissionSaving ? (
+        <Loader2 className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 animate-spin text-ink-400" aria-hidden="true" />
+      ) : currentPermissionMode === 'read-only' ? (
+        <Eye className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-info" aria-hidden="true" />
+      ) : (
+        <ShieldCheck className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-good" aria-hidden="true" />
+      )}
+      <NativeSelect
+        value={currentPermissionMode}
+        onChange={(event) => { void changePermission(event.target.value as PermissionMode) }}
+        aria-label="File access for this chat"
+        disabled={permissionSaving || streaming || sessionEnded}
+        className="h-7 max-w-[150px] border-0 bg-transparent pl-0 pr-6 text-[11px] text-ink-200 focus:border-0 disabled:opacity-60"
+      >
+        {PERMISSION_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </NativeSelect>
+    </label>
+  )
+
+  const composerContext: ReactNode = agentControl || projectControl || permissionControl
+    ? <>{agentControl}{projectControl}{permissionControl}</>
     : undefined
 
   return (
@@ -1265,6 +1287,16 @@ export default function ChatPage() {
             </p>
           )}
 
+          {permissionError && (
+            <p
+              role="alert"
+              className="mb-2 flex items-center gap-1.5 rounded-lg border border-bad-line bg-bad-soft px-3 py-1.5 text-[12px] text-bad"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>{permissionError}</span>
+            </p>
+          )}
+
           {turnStatus && (
             <div
               role={turnStatus.tone === 'neutral' ? undefined : 'status'}
@@ -1292,81 +1324,6 @@ export default function ChatPage() {
             onStop={stop}
             context={composerContext}
           />
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function Composer({
-  ready,
-  streaming,
-  placeholder,
-  onSend,
-  onStop,
-  context,
-}: {
-  ready: boolean
-  streaming: boolean
-  placeholder: string
-  onSend: (content: string) => void
-  onStop: () => void
-  context?: ReactNode
-}) {
-  const [input, setInput] = useState('')
-
-  const submit = () => {
-    if (!ready || streaming || !input.trim()) return
-    onSend(input)
-    setInput('')
-  }
-
-  return (
-    <div className="pt-3">
-      <div className="rounded-2xl border border-ink-700 bg-ink-900 px-3 pb-2.5 pt-3 transition-colors focus-within:border-accent">
-        <textarea
-          rows={2}
-          value={input}
-          aria-label="Message"
-          data-focus-ring="container"
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              submit()
-            }
-          }}
-          placeholder={placeholder}
-          disabled={!ready}
-          className="w-full resize-none border-0 bg-transparent px-1 text-[14px] leading-relaxed text-ink-100 placeholder:text-ink-500 focus:outline-none disabled:opacity-50"
-        />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {context}
-          <div className="ml-auto flex items-center gap-2">
-            {streaming ? (
-              <Button
-                variant="outline"
-                size="icon"
-                onClick={onStop}
-                aria-label="Stop"
-                title="Stop"
-                className="rounded-full"
-              >
-                <Square className="h-3.5 w-3.5" />
-              </Button>
-            ) : (
-              <Button
-                size="icon"
-                onClick={submit}
-                disabled={!ready || !input.trim()}
-                aria-label="Send"
-                title="Send (Enter)"
-                className="rounded-full"
-              >
-                <SendHorizontal className="h-3.5 w-3.5" />
-              </Button>
-            )}
-          </div>
         </div>
       </div>
     </div>
