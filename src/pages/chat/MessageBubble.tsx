@@ -1,6 +1,7 @@
 import { AlertTriangle, Boxes, Loader2 } from 'lucide-react'
 import type { ChatMessage } from '../../lib/chat-timeline'
 import Markdown from './Markdown'
+import AttachmentChips from './AttachmentChips'
 
 function SandboxBootDots() {
   return (
@@ -40,8 +41,9 @@ export default function MessageBubble({ msg, sandboxStarting }: {
   if (msg.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[82%] rounded-2xl bg-accent/15 px-4 py-3">
-          <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ink-100">{msg.text}</p>
+        <div className="flex max-w-[82%] min-w-0 flex-col items-end gap-2 rounded-2xl bg-accent/15 px-4 py-3">
+          <AttachmentChips attachments={msg.attachments} />
+          {msg.text && <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ink-100">{msg.text}</p>}
         </div>
       </div>
     )

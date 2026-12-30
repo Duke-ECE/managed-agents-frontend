@@ -1,4 +1,5 @@
 import type { DonePayload, ToolResultPayload, TranscriptMessage } from './chat-api'
+import { parseProjectAttachments, type ProjectAttachment } from './project-attachments.ts'
 import {
   extractTurnContexts, hasInjectedContext, type InjectedContextSnapshot,
 } from './session-context.ts'
@@ -27,6 +28,8 @@ export interface ChatMessage {
   createdAt?: string
   /** Cumulative injected context in effect for this user turn. */
   context?: InjectedContextSnapshot
+  /** Files imported into the project for this user turn. */
+  attachments?: ProjectAttachment[]
 }
 
 export type ToolStepState = 'starting' | 'running' | 'succeeded' | 'failed' | 'unavailable'
@@ -58,6 +61,15 @@ export function turnText(contentJson: string): string {
     // fall through — show the raw payload
   }
   return contentJson
+}
+
+export function turnAttachments(contentJson: string): ProjectAttachment[] {
+  try {
+    const parsed = JSON.parse(contentJson) as { attachments?: unknown }
+    return parseProjectAttachments(parsed?.attachments)
+  } catch {
+    return []
+  }
 }
 
 export function toolName(item: ToolEventItem): string | undefined {
@@ -161,6 +173,10 @@ export function transcriptToMessages(turns: TranscriptMessage[], nextId: () => n
       partial: false,
       createdAt: turn.created_at,
       ...(context && hasInjectedContext(context) ? { context } : {}),
+    }
+    if (turn.role === 'user') {
+      const attachments = turnAttachments(turn.content_json)
+      if (attachments.length > 0) message.attachments = attachments
     }
     if (turn.role === 'assistant') pendingAssistant.push(message)
     else msgs.push(message)

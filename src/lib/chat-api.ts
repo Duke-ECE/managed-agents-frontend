@@ -189,6 +189,95 @@ export interface TranscriptMessage {
   created_at: string
 }
 
+/** Upload batch API (/api/uploads — owner-scoped, JWT auth only). */
+export interface UploadManifestFile {
+  path: string
+  size: number
+}
+
+export interface UploadBatchFile {
+  id: string
+  path: string
+  size: number
+  uploaded: boolean
+}
+
+export interface UploadBatch {
+  id: string
+  files: UploadBatchFile[]
+}
+
+export async function createUploadBatch(files: UploadManifestFile[]): Promise<UploadBatch> {
+  const res = await apiFetch(`${API_BASE}/api/uploads`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ files }),
+  })
+  await throwIfNotOk(res)
+  return (await res.json()) as UploadBatch
+}
+
+export async function getUploadBatch(batchId: string): Promise<UploadBatch> {
+  const res = await apiFetch(`${API_BASE}/api/uploads/${encodeURIComponent(batchId)}`, {
+    headers: await authHeaders(),
+  })
+  await throwIfNotOk(res)
+  return (await res.json()) as UploadBatch
+}
+
+export async function deleteUploadBatch(batchId: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/uploads/${encodeURIComponent(batchId)}`, {
+    method: 'DELETE',
+    headers: await authHeaders(),
+  })
+  await throwIfNotOk(res)
+}
+
+/** Upload one file with byte progress when the browser supports XHR. Preview
+ * mode routes through the fixture interceptor instead of a real network call. */
+export async function uploadBatchFile(
+  batchId: string,
+  fileId: string,
+  file: Blob,
+  options: { signal?: AbortSignal; onProgress?: (loaded: number) => void } = {},
+): Promise<void> {
+  const url = `${API_BASE}/api/uploads/${encodeURIComponent(batchId)}/files/${encodeURIComponent(fileId)}`
+  const headers = await authHeaders()
+  if (localPreviewEnabled) {
+    options.onProgress?.(file.size)
+    const res = await localPreviewFetch(url, { method: 'PUT', headers, body: file, signal: options.signal })
+    await throwIfNotOk(res)
+    return
+  }
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', url)
+    for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value)
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) options.onProgress?.(event.loaded)
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        options.onProgress?.(file.size)
+        resolve()
+        return
+      }
+      if (xhr.status === 401) void handleUnauthorized()
+      let body = ''
+      try {
+        const parsed = JSON.parse(xhr.responseText) as { error?: unknown }
+        if (typeof parsed?.error === 'string') body = parsed.error
+      } catch { /* keep the status text */ }
+      reject(new ApiError(xhr.status, body))
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'Upload failed'))
+    xhr.onabort = () => reject(new DOMException('Aborted', 'AbortError'))
+    options.signal?.addEventListener('abort', () => xhr.abort(), { once: true })
+    xhr.send(file)
+  })
+}
+
 export type SseEventName =
   | 'text_delta'
   | 'tool_call'
@@ -641,6 +730,10 @@ export function turnUsage(contentJson: string): DonePayload | null {
 export interface StreamOptions {
   signal: AbortSignal
   onEvent: (event: SseEventName, data: unknown) => void
+  /** Import this staged batch into the project before the turn starts. */
+  uploadBatchId?: string
+  /** Fires once the server accepted the turn and the SSE response is open. */
+  onOpen?: () => void
 }
 
 // POST a message and consume the SSE response stream manually
@@ -648,16 +741,17 @@ export interface StreamOptions {
 export async function streamSessionMessage(
   sessionId: string,
   content: string,
-  { signal, onEvent }: StreamOptions,
+  { signal, onEvent, uploadBatchId, onOpen }: StreamOptions,
 ): Promise<void> {
   const res = await apiFetch(`${API_BASE}/api/sessions/${sessionId}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, ...(uploadBatchId ? { upload_batch_id: uploadBatchId } : {}) }),
     signal,
   })
   await throwIfNotOk(res)
   if (!res.body) throw new Error('Response has no body stream')
+  onOpen?.()
 
   await consumeChatStream(res.body, onEvent)
 }

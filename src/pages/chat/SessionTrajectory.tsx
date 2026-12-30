@@ -9,6 +9,7 @@ import { hasInjectedContext } from '../../lib/session-context'
 import { trajectoryFromTranscript, type TrajectoryTurn } from '../../lib/session-trajectory'
 import { cn } from '../../utils/format'
 import { InjectedContextDetails } from './TurnProcess'
+import AttachmentChips from './AttachmentChips'
 
 function StepIcon({ state }: { state: ToolStepState }) {
   if (state === 'succeeded') return <CircleCheck className="h-3.5 w-3.5 shrink-0 text-good" aria-label="Succeeded" />
@@ -158,6 +159,7 @@ export default function SessionTrajectory({ sessionId }: { sessionId: string }) 
                 {turn.user && (
                   <div className="mt-2 flex flex-col items-end gap-1" role="group" aria-label="Your message">
                     <span className="text-[11px] font-semibold text-accent-fg">You</span>
+                    <AttachmentChips attachments={turn.user.attachments} />
                     <p
                       className="max-w-[85%] line-clamp-3 break-words whitespace-pre-wrap rounded-2xl bg-accent/15 px-3 py-2 text-[12px] leading-relaxed text-ink-100"
                       title={turn.user.text}

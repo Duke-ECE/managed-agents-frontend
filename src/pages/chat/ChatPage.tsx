@@ -61,6 +61,7 @@ import {
   DEFAULT_PERMISSION_MODE, PERMISSION_OPTIONS, normalizePermissionMode, permissionDescription,
   type PermissionMode,
 } from '../../lib/permission'
+import type { ComposerUpload, SendResult } from '../../lib/project-attachments'
 
 const SESSIONS_PAGE_SIZE = 50
 const HISTORY_PAGE_SIZE = 50
@@ -730,11 +731,11 @@ export default function ChatPage() {
   )
 
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, upload?: ComposerUpload): Promise<SendResult> => {
       const text = content.trim()
-      if (!text || streaming || historyLoading || sessionEnded || sessionMissing || historyError) return
+      if (!text || streaming || historyLoading || sessionEnded || sessionMissing || historyError) return { accepted: false }
       // Every session runs an agent template — a fresh chat can't start without one.
-      if (!routeId && !selectedAgentId) return
+      if (!routeId && !selectedAgentId) return { accepted: false }
       // Sending from the Trajectory tab returns to Chat so the new turn is visible.
       if (trajectoryView && routeId) {
         navigate({ pathname: `/chat/${routeId}`, search: sessionViewSearch(searchParams, 'chat') }, { replace: true, state: location.state })
@@ -748,6 +749,7 @@ export default function ChatPage() {
       const userMsg: ChatMessage = {
         id: nextMsgId.current++, role: 'user', text,
         tools: [], done: true, error: null, usage: null, partial: false, createdAt,
+        ...(upload?.attachments.length ? { attachments: upload.attachments } : {}),
       }
       const assistantMsg: ChatMessage = {
         id: nextMsgId.current++, role: 'assistant', text: '',
@@ -763,8 +765,8 @@ export default function ChatPage() {
           : m,
       ))
 
+      let sid = routeId
       try {
-        let sid = routeId
         if (!sid) {
           // First message of a fresh chat: create the session, then adopt its
           // id in the URL so refresh restores the conversation. The selected
@@ -788,86 +790,49 @@ export default function ChatPage() {
           setTitles((t) => ({ ...t, [newId]: title }))
           navigate({ pathname: `/chat/${newId}`, search: sessionViewSearch(searchParams, 'chat') })
         }
-
-        // The real Chat request starts after any session creation above; use
-        // that moment as the turn start so the live clock matches the durable
-        // runtime timestamps instead of counting session-creation latency.
-        const turnStartedAt = new Date().toISOString()
-        setMessages((msgs) => msgs.map((m) => (
-          m.id === userMsg.id ? { ...m, createdAt: turnStartedAt } : m
-        )))
-        const controller = new AbortController()
-        abortRef.current = controller
-        let completed = false
-        await streamSessionMessage(sid, text, {
-          signal: controller.signal,
-          onEvent: (event, data) => {
-            switch (event) {
-              case 'text_delta': {
-                const delta =
-                  typeof data === 'string'
-                    ? data
-                    : ((data as TextDeltaPayload)?.delta ??
-                      (data as TextDeltaPayload)?.content ??
-                      (data as TextDeltaPayload)?.text ??
-                      '')
-                if (delta) patch((m) => ({ ...m, text: m.text + delta }))
-                break
-              }
-              case 'tool_call':
-              case 'tool_result': {
-                if (event === 'tool_call' && awaitingSandboxStart) {
-                  awaitingSandboxStart = false
-                  setSandboxStarting(true)
-                }
-                if (event === 'tool_result') setSandboxStarting(false)
-                setMessages((msgs) => appendToolEvent(
-                  msgs, { kind: event as ToolEventItem['kind'], data, createdAt: new Date().toISOString() }, () => nextMsgId.current++,
-                  undefined, assistantMsg.id,
-                ))
-                break
-              }
-              case 'error': {
-                setSandboxStarting(false)
-                const message =
-                  typeof data === 'string'
-                    ? data
-                    : ((data as ErrorPayload)?.message ?? JSON.stringify(data))
-                // A backend error event ends the turn without a done frame —
-                // partial text on screen was never written to the transcript.
-                patch((m) => ({
-                  ...m,
-                  error: message,
-                  done: true,
-                  partial: m.text.length > 0 || m.tools.length > 0,
-                  createdAt: new Date().toISOString(),
-                }))
-                settleTools(false)
-                break
-              }
-              case 'done':
-                completed = true
-                setSandboxStarting(false)
-                patch((m) => ({
-                  ...m, done: true, usage: (data as DonePayload) ?? null, createdAt: new Date().toISOString(),
-                }))
-                settleTools(true)
-                break
-              default:
-                break
-            }
-          },
-        })
-        if (completed) void refreshCompletedTurnContext(sid, userMsg.id, text)
-        if (completed && workspaceSharing && workspaceOwner) {
-          const title = routeId ? sessionTitle : text.slice(0, 40)
-          void getWorkspace(sid, AbortSignal.timeout(5000)).then(workspace => {
-            if (workspace.workspace_id) rememberWorkspace(workspaceOwner, workspace.workspace_id, title)
-          }).catch(() => {
-            // Recording browser-local recency is optional.
-          })
-        }
       } catch (err) {
+        setStreaming(false)
+        setSandboxStarting(false)
+        const message = err instanceof Error ? err.message : String(err)
+        if (upload) {
+          setMessages((msgs) => msgs.filter((m) => m.id !== userMsg.id && m.id !== assistantMsg.id))
+          return { accepted: false, error: message }
+        }
+        patch((m) => ({
+          ...m, done: true, error: m.error ?? message, partial: false, createdAt: new Date().toISOString(),
+        }))
+        settleTools(false)
+        return { accepted: true }
+      }
+      if (!sid) return { accepted: false }
+      const currentSid = sid
+
+      // The real Chat request starts after any session creation above; use
+      // that moment as the turn start so the live clock matches the durable
+      // runtime timestamps instead of counting session-creation latency.
+      const turnStartedAt = new Date().toISOString()
+      setMessages((msgs) => msgs.map((m) => (
+        m.id === userMsg.id ? { ...m, createdAt: turnStartedAt } : m
+      )))
+      const controller = new AbortController()
+      abortRef.current = controller
+      let completed = false
+      let accepted = false
+      let resolveAccepted: (result: SendResult) => void = () => {}
+      const acceptedPromise = new Promise<SendResult>((resolve) => { resolveAccepted = resolve })
+
+      const finishFailure = (err: unknown) => {
+        // A request refused before the SSE stream opens (for example an upload
+        // import error) never became a turn: drop the optimistic messages and
+        // let the composer keep its draft for retry.
+        if (!accepted && upload) {
+          setSandboxStarting(false)
+          setMessages((msgs) => msgs.filter((m) => m.id !== userMsg.id && m.id !== assistantMsg.id))
+          if (err instanceof ApiError && err.status === 410) setSessionEnded(true)
+          const message = err instanceof Error ? err.message : String(err)
+          resolveAccepted({ accepted: false, error: message })
+          return
+        }
         if (isAbortError(err)) {
           // Stop button (or navigation): keep the partial text, flag it.
           patch((m) => ({
@@ -875,6 +840,7 @@ export default function ChatPage() {
             createdAt: new Date().toISOString(),
           }))
           settleTools(false)
+          resolveAccepted({ accepted: true })
           return
         }
         if (err instanceof ApiError && err.status === 410) {
@@ -886,7 +852,6 @@ export default function ChatPage() {
             partial: m.text.length > 0 || m.tools.length > 0,
             createdAt: new Date().toISOString(),
           }))
-          settleTools(false)
         } else {
           const message = err instanceof Error ? err.message : String(err)
           patch((m) => ({
@@ -896,13 +861,96 @@ export default function ChatPage() {
             partial: m.text.length > 0 || m.tools.length > 0,
             createdAt: new Date().toISOString(),
           }))
-          settleTools(false)
         }
-      } finally {
-        setStreaming(false)
-        setSandboxStarting(false)
-        abortRef.current = null
+        settleTools(false)
+        resolveAccepted({ accepted: true })
       }
+
+      void (async () => {
+        try {
+          await streamSessionMessage(currentSid, text, {
+            signal: controller.signal,
+            uploadBatchId: upload?.batchId,
+            onOpen: () => {
+              accepted = true
+              resolveAccepted({ accepted: true })
+            },
+            onEvent: (event, data) => {
+              switch (event) {
+                case 'text_delta': {
+                  const delta =
+                    typeof data === 'string'
+                      ? data
+                      : ((data as TextDeltaPayload)?.delta ??
+                        (data as TextDeltaPayload)?.content ??
+                        (data as TextDeltaPayload)?.text ??
+                        '')
+                  if (delta) patch((m) => ({ ...m, text: m.text + delta }))
+                  break
+                }
+                case 'tool_call':
+                case 'tool_result': {
+                  if (event === 'tool_call' && awaitingSandboxStart) {
+                    awaitingSandboxStart = false
+                    setSandboxStarting(true)
+                  }
+                  if (event === 'tool_result') setSandboxStarting(false)
+                  setMessages((msgs) => appendToolEvent(
+                    msgs, { kind: event as ToolEventItem['kind'], data, createdAt: new Date().toISOString() }, () => nextMsgId.current++,
+                    undefined, assistantMsg.id,
+                  ))
+                  break
+                }
+                case 'error': {
+                  setSandboxStarting(false)
+                  const message =
+                    typeof data === 'string'
+                      ? data
+                      : ((data as ErrorPayload)?.message ?? JSON.stringify(data))
+                  // A backend error event ends the turn without a done frame —
+                  // partial text on screen was never written to the transcript.
+                  patch((m) => ({
+                    ...m,
+                    error: message,
+                    done: true,
+                    partial: m.text.length > 0 || m.tools.length > 0,
+                    createdAt: new Date().toISOString(),
+                  }))
+                  settleTools(false)
+                  break
+                }
+                case 'done':
+                  completed = true
+                  setSandboxStarting(false)
+                  patch((m) => ({
+                    ...m, done: true, usage: (data as DonePayload) ?? null, createdAt: new Date().toISOString(),
+                  }))
+                  settleTools(true)
+                  break
+                default:
+                  break
+              }
+            },
+          })
+          if (completed) void refreshCompletedTurnContext(currentSid, userMsg.id, text)
+          if (completed && workspaceSharing && workspaceOwner) {
+            const title = routeId ? sessionTitle : text.slice(0, 40)
+            void getWorkspace(currentSid, AbortSignal.timeout(5000)).then(workspace => {
+              if (workspace.workspace_id) rememberWorkspace(workspaceOwner, workspace.workspace_id, title)
+            }).catch(() => {
+              // Recording browser-local recency is optional.
+            })
+          }
+          resolveAccepted({ accepted: true })
+        } catch (err) {
+          finishFailure(err)
+        } finally {
+          setStreaming(false)
+          setSandboxStarting(false)
+          abortRef.current = null
+        }
+      })()
+      return acceptedPromise
     },
     [routeId, selectedAgentId, selectedPermissionMode, selectedWorkspace, streaming, historyLoading, sessionEnded, sessionMissing, historyError, navigate, workspaceOwner, sessionTitle, trajectoryView, searchParams, location.state, refreshCompletedTurnContext],
   )
@@ -910,6 +958,23 @@ export default function ChatPage() {
   // A fresh chat can send once an agent template is selected; an open session
   // keeps its template from creation, so it's always sendable.
   const ready = routeId !== null || selectedAgentId !== ''
+  const uploadsEnabled = import.meta.env.VITE_WORKSPACE_UPLOADS === '1' && projectGroupingEnabled
+  const uploadsAllowed = uploadsEnabled && ready && permissionKnown &&
+    currentPermissionMode === 'workspace-write' &&
+    !sessionEnded && sessionRecord?.status !== 'ended' && !sessionMissing && historyError === null
+  const uploadBlockedReason = !uploadsEnabled
+    ? ''
+    : sessionEnded || sessionRecord?.status === 'ended'
+      ? 'This chat has ended — uploads are unavailable.'
+      : sessionMissing || historyError !== null
+        ? 'This chat is unavailable.'
+        : !permissionKnown
+          ? 'Checking file access…'
+          : currentPermissionMode === 'read-only'
+            ? 'Uploads need Project Write. Switch file access to import files.'
+            : !ready
+              ? 'Choose an agent first.'
+              : ''
   const blocked = sessionEnded || sessionMissing || historyError !== null || historyLoading
   const placeholder = sessionEnded
     ? 'This session has ended — start a new chat'
@@ -1334,6 +1399,9 @@ export default function ChatPage() {
             onSend={send}
             onStop={stop}
             context={composerContext}
+            uploadsEnabled={uploadsEnabled}
+            uploadsAllowed={uploadsAllowed}
+            uploadBlockedReason={uploadBlockedReason}
           />
         </div>
       </div>

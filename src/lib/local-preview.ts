@@ -1,5 +1,6 @@
 import type { Session } from '@supabase/supabase-js'
 import { needsTitleProviderKey, restorePreviewTitleProvider, type PreviewTitleProvider } from './title-provider-settings'
+import { DEFAULT_UPLOAD_PROMPT, UPLOAD_MAX_BATCH_BYTES, UPLOAD_MAX_FILES, UPLOAD_MAX_FILE_BYTES, validUploadPath } from './project-attachments.ts'
 
 /** A sample-data mode for the Vite dev server on this computer only. */
 export const localPreviewEnabled =
@@ -138,6 +139,10 @@ const keys: PreviewKey[] = [
 
 let titleProvider: PreviewTitleProvider | null = null
 
+type PreviewUploadFile = { id: string; path: string; size: number; uploaded: boolean }
+type PreviewUploadBatch = { id: string; files: PreviewUploadFile[]; session?: string; imported?: boolean }
+let uploadBatches: PreviewUploadBatch[] = []
+
 const DATA_KEY = 'managed-agents.local-preview-data'
 if (localPreviewEnabled) {
   try {
@@ -148,12 +153,14 @@ if (localPreviewEnabled) {
       users?: typeof users
       keys?: PreviewKey[]
       titleProvider?: Parameters<typeof restorePreviewTitleProvider>[0]
+      uploadBatches?: PreviewUploadBatch[]
     } | null
     if (saved?.agents) agents.splice(0, agents.length, ...saved.agents)
     if (saved?.sessions) sessions.splice(0, sessions.length, ...saved.sessions)
     if (saved?.transcripts) Object.assign(transcripts, saved.transcripts)
     if (saved?.users) users.splice(0, users.length, ...saved.users)
     if (saved?.keys) keys.splice(0, keys.length, ...saved.keys)
+    if (saved?.uploadBatches) uploadBatches = saved.uploadBatches
     if (saved?.titleProvider !== undefined) {
       titleProvider = restorePreviewTitleProvider(saved.titleProvider)
       if (saved.titleProvider && 'api_key' in saved.titleProvider) savePreviewData()
@@ -164,7 +171,7 @@ if (localPreviewEnabled) {
 }
 
 function savePreviewData(): void {
-  sessionStorage.setItem(DATA_KEY, JSON.stringify({ agents, sessions, transcripts, users, keys, titleProvider }))
+  sessionStorage.setItem(DATA_KEY, JSON.stringify({ agents, sessions, transcripts, users, keys, titleProvider, uploadBatches }))
 }
 
 const json = (data: unknown, status = 200) => Response.json(data, { status })
@@ -183,6 +190,55 @@ export async function localPreviewFetch(input: RequestInfo | URL, init?: Request
 
   if (path === '/api/me' && method === 'GET') {
     return json({ user_id: 'local-preview-user', email: 'preview@localhost', can_use_platform_llm: true, is_admin: true })
+  }
+
+  if (path === '/api/uploads' && method === 'POST') {
+    const data = body(init)
+    const manifest = Array.isArray(data.files) ? data.files : []
+    const seen = new Set<string>()
+    let total = 0
+    const valid = manifest.length > 0 && manifest.length <= UPLOAD_MAX_FILES && manifest.every((entry) => {
+      const file = entry as { path?: unknown; size?: unknown }
+      const path = typeof file.path === 'string' ? file.path : ''
+      const size = typeof file.size === 'number' ? file.size : -1
+      const key = path.toLowerCase()
+      if (!validUploadPath(path) || size < 0 || size > UPLOAD_MAX_FILE_BYTES || seen.has(key)) return false
+      seen.add(key)
+      total += size
+      return true
+    }) && total <= UPLOAD_MAX_BATCH_BYTES
+    if (!valid) {
+      return json({ error: 'invalid upload paths, or limits exceeded (200 files, 1 MiB per file, 100 MiB per batch)' }, 400)
+    }
+    const batch: PreviewUploadBatch = {
+      id: crypto.randomUUID(),
+      files: manifest.map((entry, index) => {
+        const file = entry as { path: string; size: number }
+        return { id: String(index), path: file.path, size: file.size, uploaded: false }
+      }),
+    }
+    uploadBatches.push(batch)
+    savePreviewData()
+    return json({ id: batch.id, files: batch.files }, 201)
+  }
+  if (parts[1] === 'uploads' && parts[2]) {
+    const batch = uploadBatches.find((item) => item.id === parts[2])
+    if (!batch) return json({ error: 'Upload batch not found or expired' }, 404)
+    if (parts.length === 3 && method === 'GET') return json({ id: batch.id, files: batch.files })
+    if (parts.length === 3 && method === 'DELETE') {
+      if (batch.session) return json({ error: 'upload is already bound' }, 409)
+      uploadBatches = uploadBatches.filter((item) => item.id !== batch.id)
+      savePreviewData()
+      return empty()
+    }
+    if (parts[3] === 'files' && parts[4] && method === 'PUT') {
+      if (batch.session) return json({ error: 'upload is already bound' }, 409)
+      const file = batch.files.find((item) => item.id === parts[4])
+      if (!file) return json({ error: 'file not found' }, 404)
+      file.uploaded = true
+      savePreviewData()
+      return empty()
+    }
   }
 
   if (path === '/api/keys' && method === 'GET') return json({ keys })
@@ -356,9 +412,35 @@ export async function localPreviewFetch(input: RequestInfo | URL, init?: Request
     }
     if (parts[3] === 'messages' && method === 'POST') {
       if (session.status === 'ended') return json({ error: 'Session ended' }, 410)
-      const content = String(body(init).content ?? '')
+      const request = body(init)
+      let content = String(request.content ?? '')
+      let attachments: { name: string; path: string; size: number }[] = []
+      const uploadBatchId = typeof request.upload_batch_id === 'string' ? request.upload_batch_id : ''
+      if (uploadBatchId) {
+        if (session.permission_mode === 'read-only') {
+          return json({ error: 'project write access is required for uploads' }, 409)
+        }
+        const batch = uploadBatches.find((item) => item.id === uploadBatchId)
+        if (!batch) return json({ error: 'upload batch not found or expired' }, 404)
+        if (batch.session && batch.session !== id) return json({ error: 'upload belongs to a different session' }, 409)
+        if (batch.files.some((file) => !file.uploaded)) return json({ error: 'upload is incomplete' }, 409)
+        batch.session = id
+        batch.imported = true
+        attachments = batch.files.map((file) => ({
+          name: file.path,
+          path: `/workspace/uploads/${batch.id}/${file.path}`,
+          size: file.size,
+        }))
+        if (!content.trim()) content = DEFAULT_UPLOAD_PROMPT
+      }
       const list = transcripts[id] ?? (transcripts[id] = [])
-      list.push(message(list.length + 1, 'user', content, new Date().toISOString()))
+      const userDate = new Date().toISOString()
+      list.push({
+        seq: list.length + 1,
+        role: 'user',
+        content_json: JSON.stringify({ content, ...(attachments.length ? { attachments } : {}) }),
+        created_at: userDate,
+      })
       const answer = 'This is a local UI preview. Your message stays in this browser session; no model or production API was called.'
       list.push(message(list.length + 1, 'assistant', answer, new Date().toISOString()))
       session.last_active = new Date().toISOString()
